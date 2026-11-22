@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Http.Json;
 
@@ -11,10 +12,12 @@ namespace LoadGen;
 /// </summary>
 public sealed class GeradorCarga(Opcoes opcoes, HttpClient http)
 {
-    // Bandeiras fictícias.
-    private static readonly string[] Bandeiras = ["Orbita", "Cometa", "Nebula", "Aurora"];
+    /// <summary>Fictícias e fora da lista aceita: a API responde 400 (exercita a validação).</summary>
+    private static readonly string[] BandeirasInvalidas = ["Pulsar", "Quasar"];
 
     private readonly Estatisticas _estatisticas = new();
+    private readonly ConcurrentDictionary<string, int> _enviadasPorBandeira = new();
+    private readonly int _pesoTotal = opcoes.Mix.Sum(p => p.Peso);
     private readonly SemaphoreSlim _vagas = new(opcoes.Concorrencia, opcoes.Concorrencia);
 
     /// <summary>Corpo do POST: exatamente os campos que a API aceita (ela rejeita campos extras).</summary>
@@ -24,6 +27,7 @@ public sealed class GeradorCarga(Opcoes opcoes, HttpClient http)
     {
         var duracao = opcoes.Duracao is { } d ? $"por {d.TotalSeconds:0}s" : "até Ctrl+C";
         Console.WriteLine($"Disparando {opcoes.Tps} transações/s para os terminais 1..{opcoes.Terminais} em {opcoes.Url} ({duracao}).");
+        Console.WriteLine($"Cenário {opcoes.Cenario}: {opcoes.DescreverMix()}.");
 
         var relogio = Stopwatch.StartNew();
         var proximoRelatorio = TimeSpan.FromSeconds(1);
@@ -59,6 +63,8 @@ public sealed class GeradorCarga(Opcoes opcoes, HttpClient http)
             await _vagas.WaitAsync(CancellationToken.None);
 
         _estatisticas.ImprimirResumo(relogio.Elapsed);
+        Console.WriteLine("Enviadas por bandeira: " + string.Join(", ",
+            _enviadasPorBandeira.OrderByDescending(p => p.Value).Select(p => $"{p.Key} {p.Value}")));
     }
 
     private async Task EnviarAsync()
@@ -67,7 +73,9 @@ public sealed class GeradorCarga(Opcoes opcoes, HttpClient http)
         try
         {
             // Sem CancellationToken de propósito: ao parar, deixa as requisições já disparadas terminarem.
-            using var resposta = await http.PostAsJsonAsync("autorizacoes", NovaTransacao());
+            var transacao = NovaTransacao();
+            _enviadasPorBandeira.AddOrUpdate(transacao.Bandeira, 1, (_, n) => n + 1);
+            using var resposta = await http.PostAsJsonAsync("autorizacoes", transacao);
             _estatisticas.Registrar((int)resposta.StatusCode, Stopwatch.GetElapsedTime(inicio));
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -83,7 +91,24 @@ public sealed class GeradorCarga(Opcoes opcoes, HttpClient http)
     private NovaAutorizacao NovaTransacao() => new(
         TerminalId: Random.Shared.Next(1, opcoes.Terminais + 1),
         Valor: Random.Shared.Next(100, 50_001) / 100m, // R$ 1,00 a R$ 500,00
-        Bandeira: Bandeiras[Random.Shared.Next(Bandeiras.Length)],
+        Bandeira: SortearBandeira(),
         CartaoToken: Guid.NewGuid(),
         IdempotencyKey: Guid.NewGuid().ToString());
+
+    /// <summary>Primeiro decide se é inválida (--bandeiras-invalidas); senão, sorteio ponderado pelo mix.</summary>
+    private string SortearBandeira()
+    {
+        if (Random.Shared.NextDouble() < opcoes.FracaoInvalidas)
+            return BandeirasInvalidas[Random.Shared.Next(BandeirasInvalidas.Length)];
+
+        var sorteio = Random.Shared.Next(_pesoTotal);
+        foreach (var (bandeira, peso) in opcoes.Mix)
+        {
+            if (sorteio < peso)
+                return bandeira;
+            sorteio -= peso;
+        }
+
+        throw new UnreachableException("Sorteio fora da soma dos pesos.");
+    }
 }

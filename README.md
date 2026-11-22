@@ -138,10 +138,27 @@ dotnet run --project tools/LoadGen -- --tps 50 --terminais 50 --duracao 30
 | `--duracao <seg>` | até Ctrl+C | tempo de execução |
 | `--url <url>` | `http://localhost:8080` | URL da API |
 | `--concorrencia <n>` | 100 | máximo de requisições em andamento |
+| `--cenario <nome>` | `uniforme` | mix de bandeiras pronto (tabela abaixo) |
+| `--mix <B=peso,...>` | — | mix próprio, ex.: `Orbita=50,Cometa=50`; sobrescreve o do cenário |
+| `--bandeiras-invalidas <f>` | 0 | fração 0..1 enviada com bandeira fora da lista (`Pulsar`, `Quasar`), que a API recusa com 400 |
+
+| Cenário | Orbita | Cometa | Nebula | Aurora |
+|---|---|---|---|---|
+| `uniforme` | 25% | 25% | 25% | 25% |
+| `concentrado` | 60% | 25% | 10% | 5% |
+| `so-orbita` | 100% | — | — | — |
+
+```bash
+# Mix concentrado, com 10% de bandeiras inválidas (devem aparecer como 4xx)
+dotnet run --project tools/LoadGen -- --cenario concentrado --bandeiras-invalidas 0.1 --tps 20 --duracao 30
+```
 
 A cada segundo o LoadGen imprime quantas requisições terminaram, por classe de status (2xx, 4xx, 5xx,
-falhas de rede), e a latência p50/p95/p99. No fim imprime um resumo. Se a API não acompanhar,
-"concluídas" fica abaixo do `--tps`.
+falhas de rede), e a latência p50/p95/p99. No fim imprime um resumo e quantas foram enviadas por bandeira.
+Se a API não acompanhar, "concluídas" fica abaixo do `--tps`.
+
+A **taxa de negadas não é do LoadGen**: quem decide é o emissor simulado no Worker (`LAB_TAXA_NEGADA`,
+ver "Detalhes do Worker"). Uma negada é um 202 normal no POST; o resultado aparece depois, no GET.
 
 Use `--terminais` dentro da faixa `TERMINAIS` do Worker. Mensagens para terminais sem fila são
 descartadas pelo RabbitMQ e a autorização fica Pendente.

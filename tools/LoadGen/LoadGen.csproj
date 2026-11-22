@@ -4,4 +4,9 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Lista de bandeiras aceitas, a mesma que a API valida. -->
+    <ProjectReference Include="..\..\src\Lab.Contracts\Lab.Contracts.csproj" />
+  </ItemGroup>
+
 </Project>
