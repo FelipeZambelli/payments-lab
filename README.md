@@ -26,9 +26,10 @@ flowchart LR
 1. `POST /autorizacoes` grava a autorização como **Pendente** e publica `AutorizacaoCriada` na exchange
    `terminais` com routing key `terminal.{terminalId}`. Responde `202 {autorizacaoId}`.
    A mesma `idempotencyKey` sempre devolve o mesmo `autorizacaoId`, sem publicar de novo.
-2. O **Terminal.Worker** consome as filas `terminal.{id}` e confirma cada autorização na API.
-   O ack só acontece depois que a API respondeu 2xx.
-3. A confirmação muda o status para **Confirmada** e publica `AutorizacaoConfirmada` (routing key `confirmacao.{id}`).
+2. O **Terminal.Worker** consome as filas `terminal.{id}`, simula a resposta do emissor (aprovada ou negada,
+   ver `LAB_TAXA_NEGADA`) e a envia à API. O ack só acontece depois que a API respondeu 2xx.
+3. A confirmação muda o status para **Aprovada** ou **Negada** (com o código de resposta) e publica
+   `AutorizacaoConfirmada` (routing key `confirmacao.{id}`). Negada é um resultado de negócio, não um erro.
 
 | Projeto | O que é |
 |---|---|
@@ -91,17 +92,23 @@ Para parar: `docker compose down`. Para apagar também os dados (banco e filas):
 
 ```bash
 # Criar (202). Repetir com a mesma idempotencyKey devolve o mesmo id.
+# Bandeiras aceitas: Orbita, Cometa, Nebula, Aurora (outra qualquer → 400).
 curl -i -X POST http://localhost:8080/autorizacoes -H 'Content-Type: application/json' -d '{
   "terminalId": 7, "valor": 123.45, "bandeira": "Orbita",
   "cartaoToken": "3f2c1a9e-8b7d-4c6e-9f10-1a2b3c4d5e6f", "idempotencyKey": "pedido-001"
 }'
 
-# Consultar: em geral já vem "Confirmada", porque o Worker confirma em milissegundos.
+# Consultar: em geral já vem "Aprovada" ou "Negada", porque o Worker responde em milissegundos.
 curl http://localhost:8080/autorizacoes/<autorizacaoId>
 
-# Confirmar manualmente (idempotente). O Worker faz isso sozinho.
-curl -X POST http://localhost:8080/autorizacoes/<autorizacaoId>/confirmacao
+# Finalizar manualmente (o Worker faz isso sozinho). Aprovada exige codigo "00";
+# Negada exige "05" (não autorizada), "14" (cartão inválido) ou "51" (saldo insuficiente).
+curl -i -X POST http://localhost:8080/autorizacoes/<autorizacaoId>/confirmacao \
+  -H 'Content-Type: application/json' -d '{"resultado": "Negada", "codigo": "51"}'
 ```
+
+- Repetir a finalização com o **mesmo** resultado devolve 200 sem efeito (idempotente).
+- Com resultado **diferente** do já gravado: 409, e a API registra um warning. O primeiro resultado vale.
 
 Campos fora do contrato (por exemplo `"pan"`) são rejeitados com 400.
 
@@ -190,12 +197,16 @@ dotnet run --project ../../tools/LoadGen -- --tps 100 --duracao 20
 |---|---|---|
 | `TERMINAIS` | `1-50` | filas consumidas; faixa e/ou lista, ex.: `1-10`, `1,2,10-12` |
 | `PREFETCH` | 10 | mensagens entregues e ainda sem ack, por terminal |
+| `LAB_TAXA_NEGADA` | 0.1 no Compose (0 fora dele) | fração 0..1 negada pelo emissor simulado |
 
 - Filas **quorum** `terminal.{id}`, com dead letter exchange `terminais.dlx` → fila `terminais.dlq`.
 - Um canal por terminal: cada terminal processa uma transação por vez; terminais rodam em paralelo.
+- **Emissor simulado**: a decisão (aprovada/negada e o código) é **determinística por autorizacaoId**
+  (hash SHA-256 do id comparado com `LAB_TAXA_NEGADA`). Uma reentrega sempre manda o mesmo resultado,
+  então um retry depois de timeout nunca gera 409.
 - Resultado da confirmação na API:
   - **2xx** → ack.
-  - **4xx** → nack sem requeue, a mensagem vai para a DLQ.
+  - **4xx** (inclui 409 de resultado conflitante) → nack sem requeue, a mensagem vai para a DLQ.
   - **5xx, timeout ou API fora** → espera 1 s e devolve à fila; após 5 tentativas, vai para a DLQ.
   No RabbitMQ 4.x um nack com requeue não conta para o `x-delivery-limit`, por isso o Worker
   conta as tentativas pelo header `x-acquired-count`.
@@ -257,9 +268,9 @@ O dashboard guarda tudo **em memória**: recriar o container apaga traces, logs 
 | Span | Tipo | Atributos |
 |---|---|---|
 | `autorizacao.criar` | Internal | `autorizacao.id`, `terminal.id`, `autorizacao.bandeira`, `autorizacao.idempotente` |
-| `autorizacao.confirmar` | Internal | `autorizacao.id`, `terminal.id`, `autorizacao.ja_confirmada` (ou `autorizacao.encontrada=false`) |
+| `autorizacao.confirmar` | Internal | `autorizacao.id`, `terminal.id`, `autorizacao.resultado`, `autorizacao.codigo_resposta`, `autorizacao.ja_finalizada` (ou `autorizacao.encontrada=false`); o 409 fica com status Error |
 | `publish terminais` | Producer | `messaging.system=rabbitmq`, `messaging.operation.type=send`, `messaging.operation.name=publish`, `messaging.destination.name=terminais`, `messaging.rabbitmq.destination.routing_key`, `messaging.message.id` |
-| `process terminal.{id}` | Consumer | `messaging.operation.type=process`, `messaging.destination.template=terminal.{id}`, `messaging.destination.name` (fila real), `messaging.rabbitmq.message.delivery_tag`, `messaging.message.id`, `lab.tentativa`, `lab.desfecho` (`ack`, `requeue`, `dlq` ou `abortado`), `lab.tempo_na_fila_ms` |
+| `process terminal.{id}` | Consumer | `messaging.operation.type=process`, `messaging.destination.template=terminal.{id}`, `messaging.destination.name` (fila real), `messaging.rabbitmq.message.delivery_tag`, `messaging.message.id`, `lab.tentativa`, `lab.desfecho` (`ack`, `requeue`, `dlq` ou `abortado`), `lab.tempo_na_fila_ms`, `autorizacao.resultado` |
 
 - O nome do span de consumo é o **template** `process terminal.{id}`, igual para todos os terminais,
   para manter a cardinalidade baixa. O terminal real fica só em atributo.

@@ -1,6 +1,7 @@
 using Autorizador.Api.Banco;
 using Autorizador.Api.Infra;
 using Dapper;
+using Lab.Contracts;
 using Microsoft.Data.SqlClient;
 
 namespace Autorizador.Api.Autorizacoes;
@@ -20,7 +21,7 @@ public sealed class AutorizacaoRepository(SqlConnectionFactory conexoes, ChaosOp
 
     private const string Colunas = """
         Id, IdempotencyKey, TerminalId, Valor, Bandeira, CartaoToken,
-        Status, CriadaEm, PublicadaEm, ConfirmadaEm
+        Status, CriadaEm, PublicadaEm, FinalizadaEm, CodigoResposta
         """;
 
     // Violação de PRIMARY KEY/UNIQUE constraint (2627) ou de índice único (2601).
@@ -77,23 +78,28 @@ public sealed class AutorizacaoRepository(SqlConnectionFactory conexoes, ChaosOp
             new { id, publicadaEm }, cancellationToken: ct));
     }
 
-    /// <summary>Pendente → Confirmada. Retorna a linha atualizada, ou null se não estava Pendente (ou não existe).</summary>
-    public async Task<Autorizacao?> ConfirmarAsync(Guid id, DateTimeOffset confirmadaEm, CancellationToken ct)
+    /// <summary>
+    /// Pendente → Aprovada|Negada. Retorna a linha atualizada, ou null se não estava Pendente
+    /// (ou não existe): quem chama lê o estado atual e decide entre 404, 200 idempotente e 409.
+    /// </summary>
+    public async Task<Autorizacao?> FinalizarAsync(
+        Guid id, ResultadoAutorizacao resultado, string codigo, DateTimeOffset finalizadaEm, CancellationToken ct)
     {
         await using var conexao = await conexoes.CriarAsync(ct);
         return await conexao.QuerySingleOrDefaultAsync<Autorizacao>(new CommandDefinition(Sql("""
             UPDATE dbo.Autorizacoes
-               SET Status = @confirmada, ConfirmadaEm = @confirmadaEm
+               SET Status = @status, CodigoResposta = @codigo, FinalizadaEm = @finalizadaEm
             OUTPUT inserted.Id, inserted.IdempotencyKey, inserted.TerminalId, inserted.Valor,
                    inserted.Bandeira, inserted.CartaoToken, inserted.Status, inserted.CriadaEm,
-                   inserted.PublicadaEm, inserted.ConfirmadaEm
+                   inserted.PublicadaEm, inserted.FinalizadaEm, inserted.CodigoResposta
              WHERE Id = @id AND Status = @pendente
             """),
             new
             {
                 id,
-                confirmadaEm,
-                confirmada = nameof(StatusAutorizacao.Confirmada),
+                codigo,
+                finalizadaEm,
+                status = resultado.ToString(),
                 pendente = nameof(StatusAutorizacao.Pendente),
             },
             cancellationToken: ct));

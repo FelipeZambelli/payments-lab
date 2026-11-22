@@ -37,7 +37,8 @@ public static class AutorizacoesEndpoints
 
         using var span = Telemetria.Fonte.StartActivity("autorizacao.criar");
         span?.SetTag("terminal.id", request.TerminalId);
-        span?.SetTag("autorizacao.bandeira", request.Bandeira!.Trim());
+        Bandeiras.TryCanonica(request.Bandeira, out var bandeira); // já validada: sempre true aqui
+        span?.SetTag("autorizacao.bandeira", bandeira);
 
         var autorizacao = await repositorio.ObterPorIdempotencyKeyAsync(request.IdempotencyKey!, ct);
         var idempotente = autorizacao is not null;
@@ -49,7 +50,7 @@ public static class AutorizacoesEndpoints
                 IdempotencyKey = request.IdempotencyKey!,
                 TerminalId = request.TerminalId,
                 Valor = request.Valor,
-                Bandeira = request.Bandeira!.Trim(),
+                Bandeira = bandeira,
                 CartaoToken = request.CartaoToken,
                 Status = StatusAutorizacao.Pendente,
                 CriadaEm = relogio.GetUtcNow(),
@@ -94,23 +95,35 @@ public static class AutorizacoesEndpoints
     }
 
     /// <summary>
-    /// Pendente → Confirmada e publica AutorizacaoConfirmada com routing key "confirmacao.{terminalId}".
-    /// Idempotente: confirmar de novo retorna 200 com o estado atual, sem republicar.
+    /// O terminal devolve a resposta do emissor: Pendente → Aprovada|Negada, e publica AutorizacaoConfirmada
+    /// com routing key "confirmacao.{terminalId}".
+    /// Idempotente: repetir com o mesmo resultado retorna 200 com o estado atual, sem efeito e sem republicar;
+    /// com resultado diferente do já gravado, 409 + warning (o primeiro resultado vale).
     /// AutorizacaoConfirmada não tem consumidor por enquanto: o broker descarta em silêncio, por design.
     /// No trace, esse publish sem process é indistinguível de mensagem perdida (detecção: Semana 6).
     /// </summary>
-    private static async Task<Results<Ok<AutorizacaoResponse>, NotFound>> Confirmar(
+    private static async Task<Results<Ok<AutorizacaoResponse>, NotFound, ValidationProblem, ProblemHttpResult>> Confirmar(
         Guid id,
+        FinalizarAutorizacaoRequest? request,
         AutorizacaoRepository repositorio,
         PublicadorRabbitMq publicador,
         TimeProvider relogio,
+        ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
+        var erros = request.Validar();
+        if (erros.Count > 0)
+            return TypedResults.ValidationProblem(erros);
+
+        var (resultado, codigo) = (request!.Resultado, request.Codigo);
+
         using var span = Telemetria.Fonte.StartActivity("autorizacao.confirmar");
         span?.SetTag("autorizacao.id", id.ToString());
+        span?.SetTag("autorizacao.resultado", resultado.ToString());
+        span?.SetTag("autorizacao.codigo_resposta", codigo);
 
-        var confirmada = await repositorio.ConfirmarAsync(id, relogio.GetUtcNow(), ct);
-        if (confirmada is null)
+        var finalizada = await repositorio.FinalizarAsync(id, resultado, codigo, relogio.GetUtcNow(), ct);
+        if (finalizada is null)
         {
             var atual = await repositorio.ObterAsync(id, ct);
             if (atual is null)
@@ -120,16 +133,27 @@ public static class AutorizacoesEndpoints
             }
 
             span?.SetTag("terminal.id", atual.TerminalId);
-            span?.SetTag("autorizacao.ja_confirmada", true);
-            return TypedResults.Ok(AutorizacaoResponse.De(atual));
+            span?.SetTag("autorizacao.ja_finalizada", true);
+
+            if (atual.Status.ToString() == resultado.ToString())
+                return TypedResults.Ok(AutorizacaoResponse.De(atual));
+
+            // Resultado diferente do já gravado: o primeiro vale; o terminal mandou algo inconsistente.
+            var detalhe = $"Autorização já finalizada como {atual.Status}; recebido {resultado}.";
+            span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, detalhe);
+            loggerFactory.CreateLogger("Autorizacoes").LogWarning(
+                "Conflito ao finalizar {AutorizacaoId}: já está {StatusAtual}, terminal enviou {ResultadoRecebido}",
+                id, atual.Status, resultado);
+            return TypedResults.Problem(statusCode: StatusCodes.Status409Conflict, title: "Resultado conflitante", detail: detalhe);
         }
 
-        span?.SetTag("terminal.id", confirmada.TerminalId);
-        span?.SetTag("autorizacao.ja_confirmada", false);
+        span?.SetTag("terminal.id", finalizada.TerminalId);
+        span?.SetTag("autorizacao.ja_finalizada", false);
 
-        var mensagem = new AutorizacaoConfirmada(confirmada.Id, confirmada.TerminalId, confirmada.ConfirmadaEm!.Value);
-        await publicador.PublicarAsync(mensagem, Topologia.RoutingKeyConfirmacao(confirmada.TerminalId), confirmada.Id, ct);
+        var mensagem = new AutorizacaoConfirmada(
+            finalizada.Id, finalizada.TerminalId, resultado, codigo, finalizada.FinalizadaEm!.Value);
+        await publicador.PublicarAsync(mensagem, Topologia.RoutingKeyConfirmacao(finalizada.TerminalId), finalizada.Id, ct);
 
-        return TypedResults.Ok(AutorizacaoResponse.De(confirmada));
+        return TypedResults.Ok(AutorizacaoResponse.De(finalizada));
     }
 }

@@ -3,7 +3,8 @@ namespace Autorizador.Api.Autorizacoes;
 public enum StatusAutorizacao
 {
     Pendente,
-    Confirmada,
+    Aprovada,
+    Negada,
 }
 
 /// <summary>Linha da tabela dbo.Autorizacoes. Não existe PAN aqui: o cartão é só um token (Guid).</summary>
@@ -18,5 +19,8 @@ public sealed class Autorizacao
     public StatusAutorizacao Status { get; init; }
     public DateTimeOffset CriadaEm { get; init; }
     public DateTimeOffset? PublicadaEm { get; init; }
-    public DateTimeOffset? ConfirmadaEm { get; init; }
+    public DateTimeOffset? FinalizadaEm { get; init; }
+
+    /// <summary>"00" (aprovada) ou o código de negação (05, 14, 51); nulo enquanto Pendente.</summary>
+    public string? CodigoResposta { get; init; }
 }

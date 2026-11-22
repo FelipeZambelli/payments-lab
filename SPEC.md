@@ -20,7 +20,8 @@ Não é produção. Repositório público. Priorizar código claro e idiomático
     -> grava (status=Pendente), publica em exchange topic "terminais" com routing key "terminal.{terminalId}", retorna 202 {autorizacaoId}.
     -> idempotência: mesma idempotencyKey retorna o mesmo autorizacaoId sem republicar.
   - GET /autorizacoes/{id}
-  - POST /autorizacoes/{id}/confirmacao -> status=Confirmada
+  - POST /autorizacoes/{id}/confirmacao {resultado (Aprovada|Negada), codigo} -> status=Aprovada|Negada
+    (o terminal simula a resposta do emissor; mesmo resultado repetido é idempotente, resultado diferente é 409).
   - /health/live e /health/ready (ready verifica SQL e RabbitMQ).
 - src/Terminal.Worker (BackgroundService):
   - Declara e consome filas "terminal.{id}" para uma lista configurável de terminais (TERMINAIS=1-50).

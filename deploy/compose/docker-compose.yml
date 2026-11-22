@@ -78,6 +78,8 @@ services:
       TERMINAIS: ${TERMINAIS:-1-50}
       PREFETCH: ${PREFETCH:-10}
       CHAOS_WORKER_PAUSED: ${CHAOS_WORKER_PAUSED:-false}
+      # Emissor simulado: fração 0..1 das autorizações negadas (códigos 05, 14 ou 51).
+      LAB_TAXA_NEGADA: ${LAB_TAXA_NEGADA:-0.1}
     # Tempo entre o SIGTERM e o SIGKILL. Maior que o HostOptions.ShutdownTimeout (25s) do Worker,
     # para o shutdown gracioso terminar as mensagens em voo.
     stop_grace_period: 30s

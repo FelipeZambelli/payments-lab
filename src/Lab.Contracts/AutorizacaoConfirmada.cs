@@ -1,7 +1,12 @@
 namespace Lab.Contracts;
 
-/// <summary>Publicada pela API quando o terminal confirma a autorização.</summary>
+/// <summary>
+/// Publicada pela API quando o terminal finaliza a autorização (aprovada ou negada).
+/// Routing key "confirmacao.{terminalId}"; sem consumidor por enquanto.
+/// </summary>
 public sealed record AutorizacaoConfirmada(
     Guid AutorizacaoId,
     int TerminalId,
-    DateTimeOffset ConfirmadaEm);
+    ResultadoAutorizacao Resultado,
+    string CodigoResposta,
+    DateTimeOffset FinalizadaEm);
