@@ -415,6 +415,39 @@ São no máximo 10 séries em `finalizadas`.
 - **Counters são cumulativos por processo:** reiniciar a API ou o Worker zera a contagem daquele processo.
   O Aspire mostra a série desde o início dela.
 
+### Por que não `terminal.id` em métrica (experimento da Semana 2)
+
+Um experimento temporário, já removido do código, quebrou a regra de propósito. Era um counter
+`paymentslab.experimento.por_terminal` com o atributo `terminal.id`, incrementado a cada autorização nova.
+As medições foram feitas na API, a cada exportação de 10 s.
+
+| Rodada | Carga (LoadGen) | Terminais distintos | Séries | Overflow aparece | Medições no overflow |
+|---|---|---|---|---|---|
+| A: View com `CardinalityLimit = 100` | `--terminais 300 --tps 10 --duracao 60` | 269 | 100 + 1 de overflow | ~30 s | 316 de 599 (53%) |
+| B: limite padrão do SDK (2000) | `--terminais 5000 --tps 50 --duracao 120` | 3557 | 2000 + 1 de overflow | ~60 s | 2090 de 5999 (35%) |
+
+Uma rodada de controle teve a mesma carga da B, com o instrumento descartado por uma View `Drop`:
+
+| Medida | B (2000 séries) | Controle (0 séries) |
+|---|---|---|
+| Pontos exportados por ciclo (toda a API) | 2043 | 44 |
+| Volume por ciclo (JSON no Collector) | 344 KB | 13 KB |
+| `dotnet.process.memory.working_set` no fim | 170,6 MB | 170,5 MB |
+
+**Conclusões:**
+- **O SDK se protege.** Passado o limite (2000 por métrica, por padrão), as combinações novas vão para uma única série
+  `otel.metric.overflow=true`. No .NET 1.21, esse ponto vem **a mais** (limite + 1). A memória do processo ficou
+  igual à do controle.
+- **O custo aparece na exportação e no backend.**
+  - Um único atributo de alta cardinalidade multiplicou por 46 os pontos de cada ciclo de 10 s.
+  - Com temporalidade cumulativa, as séries só somem quando o processo reinicia.
+  - Com várias instâncias, multiplica de novo.
+- **O overflow destrói a informação que se queria.** Quem ganha série é quem chegou primeiro, e o resto vira um
+  balde sem identidade. A métrica nem responde "qual terminal está ruim?". Se `otel.metric.overflow` aparece
+  num dashboard, é bug de instrumentação.
+- **Regra:** atributo de métrica só com um conjunto pequeno e fechado de valores, normalizado na borda. Identidade
+  de entidade (terminal, autorização, cartão) vai para o trace e o log.
+
 ### Limitação conhecida: confirmação sem consumidor
 
 `AutorizacaoConfirmada` é publicada com routing key `confirmacao.{terminalId}`, mas **nenhuma fila está
