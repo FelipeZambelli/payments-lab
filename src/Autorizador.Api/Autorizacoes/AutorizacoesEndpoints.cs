@@ -1,3 +1,4 @@
+using Autorizador.Api.Infra;
 using Autorizador.Api.Mensageria;
 using Lab.Contracts;
 using Lab.Telemetria;
@@ -82,8 +83,7 @@ public static class AutorizacoesEndpoints
 
             await publicador.PublicarAsync(mensagem, Topologia.RoutingKeyTerminal(autorizacao.TerminalId), autorizacao.Id, ct);
             await repositorio.MarcarPublicadaAsync(autorizacao.Id, relogio.GetUtcNow(), ct);
-            logger.LogInformation("Autorização {AutorizacaoId} publicada para terminal {TerminalId}",
-                autorizacao.Id, autorizacao.TerminalId);
+            logger.AutorizacaoPublicada(autorizacao.Id, autorizacao.TerminalId);
         }
 
         return TypedResults.Accepted($"/autorizacoes/{autorizacao.Id}", new CriarAutorizacaoResponse(autorizacao.Id));
@@ -116,6 +116,7 @@ public static class AutorizacoesEndpoints
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
+        var logger = loggerFactory.CreateLogger("Autorizacoes");
         var erros = request.Validar();
         if (erros.Count > 0)
             return TypedResults.ValidationProblem(erros);
@@ -146,9 +147,7 @@ public static class AutorizacoesEndpoints
             // Resultado diferente do já gravado: o primeiro vale; o terminal mandou algo inconsistente.
             var detalhe = $"Autorização já finalizada como {atual.Status}; recebido {resultado}.";
             span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, detalhe);
-            loggerFactory.CreateLogger("Autorizacoes").LogWarning(
-                "Conflito ao finalizar {AutorizacaoId}: já está {StatusAtual}, terminal enviou {ResultadoRecebido}",
-                id, atual.Status, resultado);
+            logger.ConflitoAoFinalizar(id, atual.Status, resultado);
             return TypedResults.Problem(statusCode: StatusCodes.Status409Conflict, title: "Resultado conflitante", detail: detalhe);
         }
 
@@ -159,6 +158,7 @@ public static class AutorizacoesEndpoints
         var mensagem = new AutorizacaoConfirmada(
             finalizada.Id, finalizada.TerminalId, resultado, codigo, finalizada.FinalizadaEm!.Value);
         await publicador.PublicarAsync(mensagem, Topologia.RoutingKeyConfirmacao(finalizada.TerminalId), finalizada.Id, ct);
+        logger.AutorizacaoFinalizada(finalizada.Id, resultado, codigo, finalizada.TerminalId);
 
         return TypedResults.Ok(AutorizacaoResponse.De(finalizada));
     }

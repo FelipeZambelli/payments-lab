@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Lab.Contracts;
 using Terminal.Worker.Configuracao;
+using Terminal.Worker.Infra;
 
 namespace Terminal.Worker.Processamento;
 
@@ -62,13 +63,13 @@ public sealed class ProcessadorAutorizacao(
         }
         catch (JsonException ex)
         {
-            logger.LogWarning("Terminal {TerminalId}: mensagem com JSON inválido ({Erro}); descartando.", terminalId, ex.Message);
+            logger.JsonInvalido(terminalId, ex.Message);
             return new(Desfecho.Descartar, ex);
         }
 
         if (mensagem is null || mensagem.AutorizacaoId == Guid.Empty)
         {
-            logger.LogWarning("Terminal {TerminalId}: mensagem sem autorizacaoId; descartando.", terminalId);
+            logger.SemAutorizacaoId(terminalId);
             return new(Desfecho.Descartar, new InvalidDataException("Mensagem sem autorizacaoId."));
         }
 
@@ -84,8 +85,7 @@ public sealed class ProcessadorAutorizacao(
 
             if (resposta.IsSuccessStatusCode)
             {
-                logger.LogInformation("Terminal {TerminalId}: autorização {AutorizacaoId} finalizada como {Resultado} ({CodigoResposta}).",
-                    terminalId, id, emissor.Resultado, emissor.Codigo);
+                logger.AutorizacaoFinalizada(terminalId, id, emissor.Resultado, emissor.Codigo);
                 return new(Desfecho.Confirmada);
             }
 
@@ -96,21 +96,21 @@ public sealed class ProcessadorAutorizacao(
             var erro = new HttpRequestException($"API respondeu {codigo} na confirmação.", null, resposta.StatusCode);
             if (codigo is >= 400 and < 500 && resposta.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests))
             {
-                logger.LogWarning("Terminal {TerminalId}: API respondeu {Status} para {AutorizacaoId}; descartando.", terminalId, codigo, id);
+                logger.ApiRecusouDescartando(terminalId, codigo, id);
                 return new(Desfecho.Descartar, erro);
             }
 
-            logger.LogWarning("Terminal {TerminalId}: API respondeu {Status} para {AutorizacaoId}; vai tentar de novo.", terminalId, codigo, id);
+            logger.ApiFalhouTentandoDeNovo(terminalId, codigo, id);
             return new(Desfecho.TentarDeNovo, erro);
         }
         catch (HttpRequestException ex)
         {
-            logger.LogWarning("Terminal {TerminalId}: falha ao chamar a API para {AutorizacaoId} ({Erro}); vai tentar de novo.", terminalId, id, ex.Message);
+            logger.FalhaHttp(terminalId, id, ex.Message);
             return new(Desfecho.TentarDeNovo, ex);
         }
         catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            logger.LogWarning("Terminal {TerminalId}: timeout chamando a API para {AutorizacaoId}; vai tentar de novo.", terminalId, id);
+            logger.TimeoutApi(terminalId, id);
             return new(Desfecho.TentarDeNovo, ex);
         }
     }

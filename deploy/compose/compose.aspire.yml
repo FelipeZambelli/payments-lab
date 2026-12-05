@@ -12,6 +12,9 @@ x-otel: &otel
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=lab
   # Exporta métricas a cada 10 s (padrão do SDK: 60 s), para o Aspire responder rápido no lab.
   OTEL_METRIC_EXPORT_INTERVAL: "10000"
+  # Exporta o EventId dos logs como atributos logrecord.event.id / logrecord.event.name.
+  # Sem isso o exporter OTLP do .NET descarta o EventId (opção ainda marcada como experimental no SDK).
+  OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EVENT_LOG_ATTRIBUTES: "true"
 
 services:
   aspire-dashboard:

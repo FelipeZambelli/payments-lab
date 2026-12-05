@@ -257,6 +257,7 @@ O dashboard guarda tudo **em memória**: recriar o container apaga traces, logs 
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` |
 | `OTEL_RESOURCE_ATTRIBUTES` | `deployment.environment.name=lab` |
 | `OTEL_METRIC_EXPORT_INTERVAL` | `10000` (10 s; o padrão do SDK é 60 s) |
+| `OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EVENT_LOG_ATTRIBUTES` | `true`: exporta o EventId dos logs (ver "Logs") |
 
 ### O que olhar no Aspire
 
@@ -274,7 +275,7 @@ O dashboard guarda tudo **em memória**: recriar o container apaga traces, logs 
   ```
   Abra o trace e clique num span para ver os atributos e os eventos `exception`, à direita.
 - **Structured logs**: os logs com propriedades (`AutorizacaoId`, `TerminalId`) e o trace-id.
-  Dá para filtrar por propriedade ou ir do log para o trace.
+  Dá para filtrar por propriedade (ou por `logrecord.event.id`, ver "Logs") ou ir do log para o trace.
 - **Metrics**: escolha o recurso no seletor. As métricas saem a cada 10 s (`OTEL_METRIC_EXPORT_INTERVAL`).
   Os meters são `PaymentsLab` (negócio, abaixo), `Microsoft.AspNetCore.Hosting` (`http.server.request.duration`),
   `System.Net.Http` e `System.Runtime`.
@@ -299,6 +300,55 @@ O dashboard guarda tudo **em memória**: recriar o container apaga traces, logs 
 - **O que nunca vai para a telemetria:** PAN, `cartaoToken` e `valor` não entram em spans, métricas, baggage ou logs.
   Os logs usam message templates e nunca o request inteiro. O SqlClient registra o SQL parametrizado (`@CartaoToken`),
   nunca os valores.
+
+### Logs (`[LoggerMessage]`)
+
+Os logs do caminho quente, que rodam uma vez por requisição ou por mensagem, usam o **source generator** do
+`Microsoft.Extensions.Logging`. Estão em `src/Autorizador.Api/Infra/Log.cs` e `src/Terminal.Worker/Infra/Log.cs`:
+
+```csharp
+[LoggerMessage(EventId = 1000, Level = LogLevel.Information,
+    Message = "Autorização {AutorizacaoId} publicada para terminal {TerminalId}")]
+public static partial void AutorizacaoPublicada(this ILogger logger, Guid autorizacaoId, int terminalId);
+
+logger.AutorizacaoPublicada(autorizacao.Id, autorizacao.TerminalId); // no endpoint
+```
+
+O compilador gera o corpo do método. O que se ganha em relação a `logger.LogInformation("...", a, b)`:
+
+- **Template validado no build:** um placeholder sem parâmetro, ou o contrário, vira erro de compilação, e não um log torto em produção.
+- **Menos custo por chamada:**
+  - o template é analisado uma vez, não a cada log;
+  - os argumentos não viram `object[]` (sem boxing de `Guid`/`int`);
+  - o nível é checado antes de qualquer trabalho.
+- **EventId estável** por tipo de evento: dá para filtrar "todos os conflitos de finalização" sem depender do texto da mensagem.
+- **Continua sendo `ILogger`:** as propriedades (`AutorizacaoId`, `TerminalId`, ...), o trace-id e o envio por OTLP não mudam.
+
+| EventId | Serviço | Nível | Evento |
+|---|---|---|---|
+| 1000 | API | Information | autorização publicada para o terminal |
+| 1001 | API | Information | autorização finalizada (Aprovada/Negada) |
+| 1002 | API | Warning | conflito ao finalizar (409) |
+| 2000 | Worker | Information | autorização finalizada pelo terminal |
+| 2001 | Worker | Warning | API respondeu 4xx: descartando (DLQ) |
+| 2002 | Worker | Warning | API respondeu 5xx/408/429: vai tentar de novo |
+| 2003 | Worker | Warning | falha de HTTP ao chamar a API |
+| 2004 | Worker | Warning | timeout chamando a API |
+| 2005 | Worker | Warning | tentativas esgotadas: DLQ |
+| 2006 | Worker | Warning | mensagem com JSON inválido: descartando |
+| 2007 | Worker | Warning | mensagem sem autorizacaoId: descartando |
+| 2008 | Worker | Error | erro inesperado no processamento (com exceção) |
+| 2009 | Worker | Error | falha ao devolver a mensagem (nack) |
+
+- **Faixas:** API 1000–1099; Worker 2000–2099.
+- **Logs que continuam com `LogInformation`/`LogWarning`:** os de startup e shutdown (chaos ativo, conectado ao RabbitMQ,
+  consumindo, pausado, parando, Retry). Rodam uma vez e não ganham nada com o gerador. Um build com
+  `-p:AnalysisMode=All` aponta CA1848 só nesses pontos.
+- **EventId no Aspire:** o exporter OTLP do .NET 1.21 **não envia o EventId por padrão**. Com
+  `OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EVENT_LOG_ATTRIBUTES=true` (no `compose.aspire.yml`), ele vira o atributo
+  `logrecord.event.id`, que dá para filtrar em Structured logs. Logs do próprio ASP.NET Core também têm EventId
+  (ex.: 14 = "Now listening on").
+  - A opção está marcada como experimental no SDK: o nome e o formato podem mudar numa versão futura.
 
 ### Propagação pelo RabbitMQ
 

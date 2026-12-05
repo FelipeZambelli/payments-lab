@@ -151,7 +151,7 @@ public sealed class ConsumidorTerminais(
                     rotuloDesfecho = "dlq";
                     break;
                 case Desfecho.TentarDeNovo when Tentativa(entrega) >= MaxTentativas:
-                    logger.LogWarning("Terminal {TerminalId}: {MaxTentativas} tentativas esgotadas; mensagem vai para a DLQ.", terminalId, MaxTentativas);
+                    logger.TentativasEsgotadas(terminalId, MaxTentativas);
                     await canal.BasicNackAsync(entrega.DeliveryTag, multiple: false, requeue: false);
                     rotuloDesfecho = "dlq";
                     break;
@@ -174,14 +174,14 @@ public sealed class ConsumidorTerminais(
         {
             rotuloDesfecho = "requeue";
             span.RegistrarFalha(ex);
-            logger.LogError(ex, "Terminal {TerminalId}: erro inesperado; devolvendo a mensagem para a fila.", terminalId);
+            logger.ErroInesperado(ex, terminalId);
             try
             {
                 await canal.BasicNackAsync(entrega.DeliveryTag, multiple: false, requeue: true);
             }
             catch (Exception nackEx)
             {
-                logger.LogError(nackEx, "Terminal {TerminalId}: falha ao devolver a mensagem.", terminalId);
+                logger.FalhaAoDevolver(nackEx, terminalId);
             }
         }
         finally
