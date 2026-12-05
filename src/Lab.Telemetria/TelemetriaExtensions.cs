@@ -34,8 +34,13 @@ public static class TelemetriaExtensions
             .WithMetrics(m =>
             {
                 // System.Runtime: meter nativo do .NET 9+ (GC, heap, threads, exceções).
-                m.AddMeter("System.Runtime")
-                 .AddHttpClientInstrumentation();
+                m.AddMeter("System.Runtime", Telemetria.NomeMeter)
+                 .AddHttpClientInstrumentation()
+                 // Uma View para todo histograma do PaymentsLab com unidade "s": buckets em segundos.
+                 .AddView(instrumento =>
+                     instrumento.Meter.Name == Telemetria.NomeMeter && instrumento.Unit == "s"
+                         ? new ExplicitBucketHistogramConfiguration { Boundaries = Telemetria.BucketsSegundos }
+                         : null);
                 metricas?.Invoke(m);
             })
             .WithLogging(configureBuilder: null, configureOptions: o =>

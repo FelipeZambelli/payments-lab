@@ -256,6 +256,7 @@ O dashboard guarda tudo **em memória**: recriar o container apaga traces, logs 
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://aspire-dashboard:18889` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` |
 | `OTEL_RESOURCE_ATTRIBUTES` | `deployment.environment.name=lab` |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `10000` (10 s; o padrão do SDK é 60 s) |
 
 ### O que olhar no Aspire
 
@@ -274,9 +275,9 @@ O dashboard guarda tudo **em memória**: recriar o container apaga traces, logs 
   Abra o trace e clique num span para ver os atributos e os eventos `exception`, à direita.
 - **Structured logs**: os logs com propriedades (`AutorizacaoId`, `TerminalId`) e o trace-id.
   Dá para filtrar por propriedade ou ir do log para o trace.
-- **Metrics**: escolha o recurso no seletor. O padrão de exportação é 60 s, então o primeiro dado leva até 1 minuto.
-  Os meters são `Microsoft.AspNetCore.Hosting` (`http.server.request.duration`), `System.Net.Http` e `System.Runtime`.
-  Métricas de negócio ficam para a Semana 2.
+- **Metrics**: escolha o recurso no seletor. As métricas saem a cada 10 s (`OTEL_METRIC_EXPORT_INTERVAL`).
+  Os meters são `PaymentsLab` (negócio, abaixo), `Microsoft.AspNetCore.Hosting` (`http.server.request.duration`),
+  `System.Net.Http` e `System.Runtime`.
 
 `/health/*` fica fora dos traces: o healthcheck do Compose geraria um trace a cada 10 s.
 
@@ -319,7 +320,50 @@ O publish grava o header `lab-publicado-em` (Unix ms). O span `process` registra
   é o tempo desde o publish, e não desde a última volta à fila.
 - Usa os relógios de dois processos (API e Worker). No Compose eles compartilham o relógio do host;
   valores negativos, de diferença de relógio, viram 0.
-- Por enquanto é só atributo de span, sem métrica (fica para a Semana 2).
+- O mesmo valor vira o histograma `paymentslab.mensagens.tempo_na_fila` (em segundos), com as mesmas ressalvas.
+
+### Métricas de negócio (Meter `PaymentsLab`)
+
+Os instrumentos são criados via `IMeterFactory`, em `MetricasAutorizacao` (API) e `MetricasWorker` (Worker).
+
+| Instrumento | Tipo / unidade | Atributos | Quando conta |
+|---|---|---|---|
+| `paymentslab.autorizacoes.recebidas` | Counter `{autorizacao}` | `autorizacao.bandeira` | só quando o POST cria a autorização. O replay idempotente e o 400 não contam |
+| `paymentslab.autorizacoes.finalizadas` | Counter `{autorizacao}` | `autorizacao.bandeira`, `autorizacao.resultado` | só quando ela passa de Pendente para Aprovada ou Negada. Confirmação repetida (200) e 409 não contam |
+| `paymentslab.autorizacao.tempo_ate_confirmacao` | Histogram `s` | `autorizacao.resultado` | junto com `finalizadas`: `FinalizadaEm − CriadaEm` |
+| `paymentslab.mensagens.tempo_na_fila` | Histogram `s` | `messaging.destination.template` | a cada entrega ao Worker, inclusive reentregas |
+| `paymentslab.worker.mensagens` | Counter `{mensagem}` | `lab.desfecho`, `messaging.destination.template` | depois do ack ou nack de cada entrega |
+
+**Valores possíveis dos atributos:**
+
+| Atributo | Valores |
+|---|---|
+| `autorizacao.bandeira` | `orbita`, `cometa`, `nebula`, `aurora`, `outra` |
+| `autorizacao.resultado` | `aprovada`, `negada` |
+| `lab.desfecho` | `ack`, `requeue`, `dlq`, `abortado` |
+| `messaging.destination.template` | `terminal.{id}` |
+
+São no máximo 10 séries em `finalizadas`.
+
+- **Nada de `terminal.id`** (nem `autorizacao.id`, `valor` ou `cartaoToken`) em métrica. Cada valor distinto
+  de um atributo cria uma série nova, que ocupa memória no SDK e no backend. Com 50 terminais × 5 bandeiras
+  × 2 resultados seriam 500 séries só nesse counter. O terminal fica no trace, onde é barato.
+  - Pelo mesmo motivo, a fila vai como template (`terminal.{id}`) e não como `terminal.17`.
+- **Bandeira normalizada:** a API já recusa bandeira fora da lista (400). Mesmo assim, a camada de métricas
+  converte qualquer valor desconhecido em `outra` (`Bandeiras.ParaMetrica`). Assim o atributo nunca passa
+  de 5 valores, mesmo se a validação mudar.
+- **Erro técnico não é resultado.**
+  - Uma negada é um resultado de negócio, nunca um erro.
+  - Falhas da API (ex.: `CHAOS_ERROR_RATE`) aparecem em `http.server.request.duration`, com `http.response.status_code=500` e `error.type`.
+  - No Worker, aparecem em `paymentslab.worker.mensagens{lab.desfecho=requeue|dlq}`.
+  - A causa fica no trace (evento `exception`), não em atributo de métrica.
+- **Buckets em segundos:** os buckets padrão dos histogramas do SDK (0, 5, 10, 25 … 10000) foram pensados para
+  milissegundos. Em segundos, quase tudo cairia no primeiro bucket. Uma View em `src/Lab.Telemetria`
+  aplica a todo histograma do meter `PaymentsLab` com unidade `s` os buckets
+  `0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300` (5 ms a 5 min). Assim cabem tanto
+  o caminho normal (milissegundos) quanto o Worker parado (dezenas de segundos).
+- **Counters são cumulativos por processo:** reiniciar a API ou o Worker zera a contagem daquele processo.
+  O Aspire mostra a série desde o início dela.
 
 ### Limitação conhecida: confirmação sem consumidor
 
@@ -339,10 +383,10 @@ broker (mensagens publicadas sem rota, Semana 6).
 | Worker loga `PRECONDITION_FAILED` | argumentos das filas mudaram no código; apague as filas `terminal.*` na UI ou rode `docker compose down -v` |
 | Autorizações ficando Pendente | Worker pausado, terminal fora de `TERMINAIS`, ou mensagem na DLQ |
 | Trace sem spans do `terminal-worker` | API ou Worker rodando imagem antiga: `up -d --build api worker` com o override |
-| Metrics vazio no Aspire | recurso não selecionado, ou ainda não passaram os 60 s do primeiro envio |
+| Metrics vazio no Aspire | recurso não selecionado, ou ainda não passaram os 10 s do primeiro envio (`OTEL_METRIC_EXPORT_INTERVAL`); um instrumento só aparece depois da primeira medição |
 | Chaos da API "some" após mexer no Worker | `up -d worker` também reconcilia a `api` (dependência) sem a variável; use `--no-deps` |
 
 ## Fora do escopo (por enquanto)
 
 Testes, CI, Kubernetes e Terraform ficam para tópicos futuros da trilha. Na observabilidade,
-Collector, Prometheus/Loki/Tempo/Grafana e métricas de negócio vêm nas próximas semanas do Tópico 1 (ver SPEC-T1.md).
+Collector e Prometheus/Loki/Tempo/Grafana vêm nas próximas semanas do Tópico 1 (ver SPEC-T1.md).

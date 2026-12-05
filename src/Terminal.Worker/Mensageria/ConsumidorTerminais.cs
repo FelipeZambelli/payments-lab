@@ -22,6 +22,7 @@ public sealed class ConsumidorTerminais(
     WorkerOptions opcoes,
     IOptions<RabbitMqOptions> rabbitMq,
     ProcessadorAutorizacao processador,
+    MetricasWorker metricas,
     ILogger<ConsumidorTerminais> logger) : BackgroundService
 {
     /// <summary>
@@ -130,7 +131,12 @@ public sealed class ConsumidorTerminais(
             return;
 
         Interlocked.Increment(ref _emVoo);
-        using var span = IniciarSpanProcess(terminalId, entrega);
+        var tempoNaFilaMs = TempoNaFilaMs(entrega);
+        if (tempoNaFilaMs is { } ms)
+            metricas.RegistrarTempoNaFila(ms);
+
+        using var span = IniciarSpanProcess(terminalId, entrega, tempoNaFilaMs);
+        string? rotuloDesfecho = null;
         try
         {
             var (desfecho, erro) = await processador.ProcessarAsync(entrega.Body, terminalId, _abortar.Token);
@@ -138,21 +144,21 @@ public sealed class ConsumidorTerminais(
             {
                 case Desfecho.Confirmada:
                     await canal.BasicAckAsync(entrega.DeliveryTag, multiple: false);
-                    span?.SetTag("lab.desfecho", "ack");
+                    rotuloDesfecho = "ack";
                     break;
                 case Desfecho.Descartar:
                     await canal.BasicNackAsync(entrega.DeliveryTag, multiple: false, requeue: false);
-                    span?.SetTag("lab.desfecho", "dlq");
+                    rotuloDesfecho = "dlq";
                     break;
                 case Desfecho.TentarDeNovo when Tentativa(entrega) >= MaxTentativas:
                     logger.LogWarning("Terminal {TerminalId}: {MaxTentativas} tentativas esgotadas; mensagem vai para a DLQ.", terminalId, MaxTentativas);
                     await canal.BasicNackAsync(entrega.DeliveryTag, multiple: false, requeue: false);
-                    span?.SetTag("lab.desfecho", "dlq");
+                    rotuloDesfecho = "dlq";
                     break;
                 case Desfecho.TentarDeNovo:
                     await Task.Delay(EsperaAntesDoRequeue, _abortar.Token);
                     await canal.BasicNackAsync(entrega.DeliveryTag, multiple: false, requeue: true);
-                    span?.SetTag("lab.desfecho", "requeue");
+                    rotuloDesfecho = "requeue";
                     break;
             }
 
@@ -162,11 +168,11 @@ public sealed class ConsumidorTerminais(
         catch (OperationCanceledException) when (_abortar.IsCancellationRequested)
         {
             // Prazo de shutdown esgotado: sem ack, a mensagem volta para a fila.
-            span?.SetTag("lab.desfecho", "abortado");
+            rotuloDesfecho = "abortado";
         }
         catch (Exception ex)
         {
-            span?.SetTag("lab.desfecho", "requeue");
+            rotuloDesfecho = "requeue";
             span.RegistrarFalha(ex);
             logger.LogError(ex, "Terminal {TerminalId}: erro inesperado; devolvendo a mensagem para a fila.", terminalId);
             try
@@ -180,6 +186,12 @@ public sealed class ConsumidorTerminais(
         }
         finally
         {
+            // Mesmo rótulo no span e na métrica (lab.desfecho).
+            if (rotuloDesfecho is not null)
+            {
+                span?.SetTag("lab.desfecho", rotuloDesfecho);
+                metricas.RegistrarMensagem(rotuloDesfecho);
+            }
             Interlocked.Decrement(ref _emVoo);
         }
     }
@@ -189,7 +201,7 @@ public sealed class ConsumidorTerminais(
     /// O nome é o template literal (mesmo para todos os terminais); a fila real vai só em atributo.
     /// Enquanto ele está ativo, o HttpClient da confirmação vira filho dele: o trace segue até a API.
     /// </summary>
-    private static Activity? IniciarSpanProcess(int terminalId, BasicDeliverEventArgs entrega)
+    private static Activity? IniciarSpanProcess(int terminalId, BasicDeliverEventArgs entrega, long? tempoNaFilaMs)
     {
         var pai = PropagacaoRabbitMq.Extrair(entrega.BasicProperties.Headers);
         var span = Telemetria.Fonte.StartActivity("process terminal.{id}", ActivityKind.Consumer, pai);
@@ -205,7 +217,7 @@ public sealed class ConsumidorTerminais(
         span.SetTag("messaging.message.id", entrega.BasicProperties.MessageId);
         span.SetTag("messaging.rabbitmq.message.delivery_tag", (long)entrega.DeliveryTag);
         span.SetTag("lab.tentativa", Tentativa(entrega));
-        if (TempoNaFilaMs(entrega) is { } tempoNaFila)
+        if (tempoNaFilaMs is { } tempoNaFila)
             span.SetTag("lab.tempo_na_fila_ms", tempoNaFila);
         return span;
     }

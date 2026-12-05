@@ -10,6 +10,8 @@ x-otel: &otel
   OTEL_EXPORTER_OTLP_ENDPOINT: http://aspire-dashboard:18889
   OTEL_EXPORTER_OTLP_PROTOCOL: grpc
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=lab
+  # Exporta métricas a cada 10 s (padrão do SDK: 60 s), para o Aspire responder rápido no lab.
+  OTEL_METRIC_EXPORT_INTERVAL: "10000"
 
 services:
   aspire-dashboard:

@@ -16,6 +16,7 @@ builder.Services.AddHttpClient(ProcessadorAutorizacao.ClienteApi, http =>
     http.Timeout = TimeSpan.FromSeconds(10);
 });
 builder.Services.AddSingleton<ProcessadorAutorizacao>();
+builder.Services.AddSingleton<MetricasWorker>();
 builder.Services.AddHostedService<ConsumidorTerminais>();
 
 // Prazo para terminar as mensagens em voo após SIGTERM. O Compose espera 30s

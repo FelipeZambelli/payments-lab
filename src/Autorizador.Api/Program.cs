@@ -33,6 +33,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(chaos);
 builder.Services.AddSingleton(new SqlConnectionFactory(sqlConnectionString));
 builder.Services.AddSingleton<AutorizacaoRepository>();
+builder.Services.AddSingleton<MetricasAutorizacao>();
 builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection("RabbitMq"));
 builder.Services.AddSingleton<PublicadorRabbitMq>();
 builder.Services.AddSaude();

@@ -26,6 +26,7 @@ public static class AutorizacoesEndpoints
         CriarAutorizacaoRequest request,
         AutorizacaoRepository repositorio,
         PublicadorRabbitMq publicador,
+        MetricasAutorizacao metricas,
         TimeProvider relogio,
         ILoggerFactory loggerFactory,
         CancellationToken ct)
@@ -58,7 +59,10 @@ public static class AutorizacoesEndpoints
 
             // Se outra requisição com a mesma chave inseriu entre o SELECT e o INSERT, usa a dela.
             if (await repositorio.InserirAsync(nova, ct))
+            {
                 autorizacao = nova;
+                metricas.RegistrarRecebida(nova.Bandeira);
+            }
             else
             {
                 idempotente = true;
@@ -107,6 +111,7 @@ public static class AutorizacoesEndpoints
         FinalizarAutorizacaoRequest? request,
         AutorizacaoRepository repositorio,
         PublicadorRabbitMq publicador,
+        MetricasAutorizacao metricas,
         TimeProvider relogio,
         ILoggerFactory loggerFactory,
         CancellationToken ct)
@@ -149,6 +154,7 @@ public static class AutorizacoesEndpoints
 
         span?.SetTag("terminal.id", finalizada.TerminalId);
         span?.SetTag("autorizacao.ja_finalizada", false);
+        metricas.RegistrarFinalizada(finalizada.Bandeira, resultado, finalizada.FinalizadaEm!.Value - finalizada.CriadaEm);
 
         var mensagem = new AutorizacaoConfirmada(
             finalizada.Id, finalizada.TerminalId, resultado, codigo, finalizada.FinalizadaEm!.Value);
