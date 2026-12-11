@@ -1,0 +1,20 @@
+# Override SÓ do teste de redação de PAN. Quem usa é o tools/teste-redacao/teste-redacao.sh, que
+# aplica este arquivo por cima de docker-compose.yml + compose.aspire.yml + compose.collector.yml
+# e, no fim, recria api e otel-collector sem ele (flag de debug desligada de novo).
+#
+#   - api: LAB_DEBUG_PAN=true (mapeia POST /debug/pan e /debug/pan/nao-tratada).
+#   - otel-collector: config extra com o exporter "file", gravando em SAIDA_TESTE_REDACAO, um diretório
+#     temporário fora do repo criado e apagado pelo script.
+
+services:
+  otel-collector:
+    command:
+      - "--config=/etc/otelcol-contrib/collector-gateway.yaml"
+      - "--config=/etc/otelcol-contrib/collector-teste-redacao.yaml"
+    volumes:
+      - ./observability/collector-teste-redacao.yaml:/etc/otelcol-contrib/collector-teste-redacao.yaml:ro
+      - ${SAIDA_TESTE_REDACAO:?rode pelo tools/teste-redacao/teste-redacao.sh}:/saida
+
+  api:
+    environment:
+      LAB_DEBUG_PAN: "true"

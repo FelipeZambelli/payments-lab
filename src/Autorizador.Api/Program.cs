@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Autorizador.Api.Autorizacoes;
 using Autorizador.Api.Banco;
+using Autorizador.Api.Diagnostico;
 using Autorizador.Api.Infra;
 using Autorizador.Api.Mensageria;
 using Autorizador.Api.Saude;
@@ -54,5 +55,12 @@ await app.Services.GetRequiredService<PublicadorRabbitMq>().InicializarAsync(par
 
 app.MapSaude();
 app.MapAutorizacoes();
+
+// Só para o teste de redação (tools/teste-redacao): injeta o PAN público de teste na telemetria.
+if (DebugPanEndpoints.Habilitado(app.Configuration))
+{
+    app.Logger.LogWarning("LAB_DEBUG_PAN ativo: POST /debug/pan injeta o PAN de teste na telemetria. Só para o teste de redação.");
+    app.MapDebugPan();
+}
 
 app.Run();

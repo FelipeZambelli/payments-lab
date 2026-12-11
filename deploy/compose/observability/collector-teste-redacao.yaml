@@ -1,0 +1,22 @@
+# Config EXTRA do Collector, só para o teste de redação (tools/teste-redacao/teste-redacao.sh).
+# Entra como segundo --config (o Collector faz o merge com o collector-gateway.yaml) pelo
+# compose.teste-redacao.yml. Nunca use fora do teste.
+#
+# Grava tudo o que sai do gateway (depois de todos os processors) em JSON, um objeto OTLP por linha,
+# num diretório temporário FORA do repo, que o script cria e apaga.
+
+exporters:
+  file/teste-redacao:
+    path: /saida/telemetria.jsonl
+    format: json
+    flush_interval: 1s
+
+service:
+  pipelines:
+    # No merge, listas são substituídas: por isso o exporter do Aspire é repetido aqui.
+    traces:
+      exporters: [otlp_grpc/aspire, file/teste-redacao]
+    metrics:
+      exporters: [otlp_grpc/aspire, file/teste-redacao]
+    logs:
+      exporters: [otlp_grpc/aspire, file/teste-redacao]
