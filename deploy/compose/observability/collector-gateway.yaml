@@ -1,7 +1,7 @@
 # OpenTelemetry Collector (contrib) como gateway único do Lab (Tópico 1, Semana 3).
 # As apps mandam OTLP para cá; o gateway repassa ao backend (por enquanto, o Aspire Dashboard).
 #
-# Etapa 3.1: só repasse. Filtros, redação de PAN e métricas internas entram nas etapas seguintes.
+# Pipeline: memory_limiter → filter/ruido → batch. Redação de PAN e métricas internas entram nas etapas seguintes.
 
 extensions:
   # GET http://otel-collector:13133/ responde 200 quando o Collector está de pé.
@@ -25,11 +25,27 @@ processors:
     limit_percentage: 80
     spike_limit_percentage: 20
 
+  # Descarta o ruído do healthcheck do Compose (GET /health/ready a cada 10 s) logo no começo, antes
+  # de gastar processamento com ele. Medido com o Lab parado (etapa 3.2): nenhum trace e nenhum log, porque o
+  # SDK da API já não cria spans de /health. O ruído real são as métricas com http.route /health/ready
+  # (http.server.request.duration e aspnetcore.routing.match_attempts).
+  # O filtro de spans é defensivo: vale para um serviço que não filtre /health no SDK.
+  filter/ruido:
+    error_mode: ignore
+    traces:
+      span:
+        - 'IsMatch(attributes["http.route"], "^/health(/|$)")'
+        - 'IsMatch(attributes["url.path"], "^/health(/|$)")'
+    metrics:
+      datapoint:
+        - 'IsMatch(attributes["http.route"], "^/health(/|$)")'
+
   # Último da pipeline: agrupa antes de exportar (menos chamadas ao backend).
   batch: {}
 
 exporters:
-  otlp/aspire:
+  # "otlp_grpc": nome atual do exporter OTLP/gRPC (o alias "otlp" está deprecated desde a 0.16x).
+  otlp_grpc/aspire:
     endpoint: aspire-dashboard:18889
     tls:
       # Rede interna do Compose, sem TLS (o Aspire aceita OTLP anônimo; ver compose.aspire.yml).
@@ -45,13 +61,13 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
-      exporters: [otlp/aspire]
+      processors: [memory_limiter, filter/ruido, batch]
+      exporters: [otlp_grpc/aspire]
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
-      exporters: [otlp/aspire]
+      processors: [memory_limiter, filter/ruido, batch]
+      exporters: [otlp_grpc/aspire]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
-      exporters: [otlp/aspire]
+      processors: [memory_limiter, filter/ruido, batch]
+      exporters: [otlp_grpc/aspire]
