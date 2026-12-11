@@ -1,0 +1,30 @@
+# Override da Semana 3: OpenTelemetry Collector como gateway único entre as apps e o backend.
+# Aplique DEPOIS do compose.aspire.yml (ele troca o endpoint OTLP que o Aspire definiu):
+#
+#   docker compose -f docker-compose.yml -f compose.aspire.yml -f compose.collector.yml up -d --build
+#
+# Sem este arquivo, as apps continuam exportando direto para o Aspire.
+
+services:
+  otel-collector:
+    # Imagem multi-arch (roda nativa em ARM64). Versão fixa: o formato da config muda entre versões.
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol-contrib/collector-gateway.yaml"]
+    volumes:
+      - ./observability/collector-gateway.yaml:/etc/otelcol-contrib/collector-gateway.yaml:ro
+    # O memory_limiter calcula os percentuais sobre este limite.
+    mem_limit: 256m
+    # OTLP (4317/4318) não é publicado no host: só as apps, pela rede do Compose, alcançam o gateway.
+    depends_on:
+      aspire-dashboard:
+        condition: service_started
+
+  # As apps NÃO dependem do otel-collector (sem depends_on): se o gateway cair, elas continuam
+  # atendendo e o SDK só perde ou segura telemetria (ver etapa 3.7).
+  api:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+
+  worker:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317

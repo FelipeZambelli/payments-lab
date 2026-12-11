@@ -1,0 +1,57 @@
+# OpenTelemetry Collector (contrib) como gateway único do Lab (Tópico 1, Semana 3).
+# As apps mandam OTLP para cá; o gateway repassa ao backend (por enquanto, o Aspire Dashboard).
+#
+# Etapa 3.1: só repasse. Filtros, redação de PAN e métricas internas entram nas etapas seguintes.
+
+extensions:
+  # GET http://otel-collector:13133/ responde 200 quando o Collector está de pé.
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      # 0.0.0.0: o padrão do Collector é localhost, que dentro do container não aceita conexões das apps.
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Primeiro da pipeline: recusa dados (o SDK recebe erro e tenta de novo) antes de o container
+  # estourar a memória. Percentuais sobre o limite do cgroup (mem_limit no compose.collector.yml).
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+  # Último da pipeline: agrupa antes de exportar (menos chamadas ao backend).
+  batch: {}
+
+exporters:
+  otlp/aspire:
+    endpoint: aspire-dashboard:18889
+    tls:
+      # Rede interna do Compose, sem TLS (o Aspire aceita OTLP anônimo; ver compose.aspire.yml).
+      insecure: true
+    # Explícitos para documentar: com o backend fora, o gateway segura dados em memória e tenta de novo.
+    sending_queue:
+      enabled: true
+    retry_on_failure:
+      enabled: true
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/aspire]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/aspire]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/aspire]
