@@ -1,10 +1,10 @@
-# Pacote de delegação — Levantamento da telemetria atual do ControlPay
+# Pacote de delegação — Levantamento da telemetria atual do sistema legado
 
 | Campo | Valor |
 |---|---|
-| **Dono (accountable)** | Allan (tech lead) |
-| **Executores** | Allan; pode envolver quem achar necessário do time |
-| **Patrocinador** | Felipe (EM) |
+| **Dono (accountable)** | Tech lead responsável |
+| **Executores** | Tech lead responsável; pode envolver quem achar necessário do time |
+| **Patrocinador** | EM (engineering manager) |
 | **Início / marco final** | Semana de 16/11/2026 → **sexta, 04/12/2026** |
 | **ADRs relacionados** | ADR-0002 — Backend de observabilidade (Proposto) |
 | **Iniciativa** | Observabilidade, SRE e resposta a incidentes |
@@ -13,17 +13,17 @@
 
 ## 1. Contexto e problema
 
-Vamos decidir qual será o backend de observabilidade do ControlPay daqui para frente (ADR-0002). As opções em análise são:
+Vamos decidir qual será o backend de observabilidade do sistema legado daqui para frente (ADR-0002). As opções em análise são:
 - evoluir o Application Insights;
 - stack Grafana (LGTM) operado por nós;
 - Grafana Cloud;
 - um híbrido via OpenTelemetry Collector.
 
-A decisão precisa servir ao ControlPay de hoje (.NET Framework 4.6.2 no App Service) **e** sobreviver à migração para AWS.
+A decisão precisa servir ao sistema legado de hoje (.NET Framework 4.6.2 no App Service) **e** sobreviver à migração para AWS.
 
 Hoje não temos números confiáveis sobre o que coletamos, quanto custa, o que é ruído e onde estão os buracos. Os incidentes recentes mostram as lacunas:
 - memory spikes difíceis de diagnosticar;
-- dependência SQL lenta (spike de ~38 s em `GetProprietarioTarifas`);
+- dependência SQL lenta (spike de ~38 s numa consulta de tarifas);
 - investigações via FREB;
 - NHibernate sem spans.
 
@@ -31,7 +31,7 @@ Hoje não temos números confiáveis sobre o que coletamos, quanto custa, o que 
 
 ## 2. Resultado esperado
 
-Um retrato factual da telemetria atual do ControlPay (volume, custo, retenção, alertas, cardinalidade e lacunas), com fonte e data de cada número, suficiente para comparar as opções do ADR-0002.
+Um retrato factual da telemetria atual do sistema legado (volume, custo, retenção, alertas, cardinalidade e lacunas), com fonte e data de cada número, suficiente para comparar as opções do ADR-0002.
 
 ## 3. Critério de sucesso (mensurável)
 
@@ -115,7 +115,7 @@ Alertas: Azure Monitor → Alerts (histórico) e Alert rules.
 
 - Acesso de leitura ao App Insights, Log Analytics, Cost Management e Service Bus de produção (confirmar se já tem).
 - ADR-0002 para contexto das opções (posso compartilhar).
-- Felipe disponível para dúvidas no meio do caminho.
+- EM disponível para dúvidas no meio do caminho.
 
 ## 10. Riscos conhecidos
 

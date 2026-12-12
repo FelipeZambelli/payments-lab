@@ -8,7 +8,7 @@
 |---|---|
 | **Status** | Proposto · Aceito · Rejeitado · Depreciado · Substituído por ADR-XXXX |
 | **Data** | AAAA-MM-DD (da última mudança de status) |
-| **Escopo** | Lab · ControlPay atual · Arquitetura-alvo (AWS) · Organização/times |
+| **Escopo** | Lab · Sistema legado · Arquitetura-alvo (AWS) · Organização/times |
 | **Decisor(es)** | Quem bate o martelo |
 | **Consultados** | Quem opinou antes (tech leads, segurança, produto, finanças) |
 | **Informados** | Quem precisa saber depois |

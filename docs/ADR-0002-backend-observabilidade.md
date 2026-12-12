@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | 🟡 **Proposto** (decisão no checkpoint do Tópico 1, com dados) |
 | **Data** | 2026-11-13 |
-| **Escopo** | Sistema legado (Azure) + arquitetura-alvo (AWS/EKS). No Lab o backend é LGTM self-hosted por definição (objetivo de aprendizado), então o Lab **não** é objeto deste ADR, mas gera evidência para ele |
+| **Escopo** | Sistema legado (Azure) + arquitetura-alvo (AWS/EKS). No Lab o backend é o **Elastic** self-hosted por definição (objetivo de aprendizado; ver SPEC-T1.md: Collector gateway → EDOT Collector gateway → Elasticsearch + Kibana), então o Lab **não** é objeto deste ADR, mas gera evidência para ele |
 | **Decisor(es)** | EM (engineering manager) |
 | **Consultados** | Analista responsável pelo levantamento atual, tech leads, segurança/PCI, produto (métricas de negócio) |
 | **Informados** | Todos os times; coordenador (processo de incidentes/on-call) |
@@ -111,7 +111,7 @@
 **Preenchida no checkpoint do Tópico 1**, com:
 - os dados do levantamento da telemetria atual;
 - custo medido/projetado no Lab;
-- a experiência real de operar o LGTM no Lab, que serve de proxy de C2 para as opções B e E.
+- a experiência real de operar um backend self-hosted no Lab (Elastic), que serve de proxy **parcial** de C2 para as opções B e E (outros componentes, mesma classe de problema: estado, retenção, upgrades).
 
 | Critério (peso) | A | B | C | D | E |
 |---|---|---|---|---|---|
@@ -137,9 +137,9 @@
 | Lacunas conhecidas (NHibernate sem spans, FREB, memory spikes, SQL lento) | Time | **Analista** | 04/12/2026 |
 | Suporte do Azure Monitor a histogramas/percentis via OTel | Docs + teste no Lab | EM | Tópico 1 |
 | Região/residência de dados e postura PCI do Grafana Cloud | Grafana Labs | EM | Tópico 1 |
-| Custo de operar LGTM (infra + horas) | Lab | EM | Tópico 1 |
+| Custo de operar um backend self-hosted (infra + horas) | Lab (Elastic; proxy parcial para LGTM) | EM | Tópico 1 |
 | Preço do Prometheus gerenciado (Azure e AWS) com a cardinalidade real | Calculadoras de preço + dados do levantamento | EM | Tópico 1 |
-| Hospedagem de Loki/Tempo na Azure antes do EKS (opção E) | Lab | EM | Tópico 1 |
+| Hospedagem de Loki/Tempo na Azure antes do EKS (opção E) | Docs e calculadoras (o Lab não roda mais Loki/Tempo) | EM | Tópico 1 |
 | Quem seria o time de plataforma (Team Topologies) | EM + tech leads | EM | Tópico 1 / 3b |
 
 ## 6. Decisão
@@ -163,7 +163,7 @@
 ## 9. Execução
 - Pacote de delegação **"Levantamento da telemetria atual do sistema legado"** → analista (autonomia nível 1, retorno em 04/12/2026).
 - Lab do Tópico 1:
-  - stack LGTM self-hosted (base de comparação para B e E);
+  - Elastic self-hosted como backend (SPEC-T1.md), base de comparação de esforço operacional para B e E;
   - teste do exporter Azure Monitor (histogramas, correlação), para A e D;
   - estimativa de custo do Prometheus gerenciado, para E.
 
@@ -181,3 +181,4 @@
 | 2026-11-13 | Criado (Proposto) com critérios e pesos aprovados pelo EM | Claude + EM |
 | 2026-11-13 | Adicionado o modelo de três camadas (agnosticidade obrigatória em instrumentação e coleta, negociável no backend). Nova **opção E** (Prometheus/Grafana gerenciados pela nuvem + Loki e Tempo). Opção A mantida para estudo do time | EM |
 | 2026-12-12 | Anonimizado para o repositório público: sistema e pessoas trocados por papéis; removidos nome de procedure e número de instâncias | Claude + EM |
+| 2026-12-12 | Alinhado ao SPEC-T1.md: o backend do Lab passou de LGTM para Elastic; evidências do Lab para B e E viram proxy parcial | Claude + EM |

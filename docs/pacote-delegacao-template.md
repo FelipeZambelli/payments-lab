@@ -7,7 +7,7 @@
 |---|---|
 | **Dono (accountable)** | Tech lead responsável |
 | **Executores** | Pessoas/time |
-| **Patrocinador** | Felipe (EM) |
+| **Patrocinador** | EM (engineering manager) |
 | **Início / marco final** | AAAA-MM-DD → AAAA-MM-DD |
 | **ADRs relacionados** | ADR-NNNN |
 | **Tópico da trilha** | ex.: 1. Observabilidade |
