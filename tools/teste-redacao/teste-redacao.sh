@@ -12,9 +12,23 @@
 # PAN descartados) e apaga o diretório temporário da saída. Nada é copiado como evidência.
 #
 # Uso (com o Lab de pé pelos três -f: docker-compose.yml, compose.aspire.yml, compose.collector.yml):
-#   tools/teste-redacao/teste-redacao.sh
+#   tools/teste-redacao/teste-redacao.sh                  # as duas camadas (SDK + Collector)
+#   tools/teste-redacao/teste-redacao.sh --camada sdk     # só a camada 1: Collector sem processors de redação
 
 set -euo pipefail
+
+camada="ambas"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --camada) camada="${2:-}"; shift 2 ;;
+        *) echo "uso: $0 [--camada sdk]" >&2; exit 2 ;;
+    esac
+done
+case "$camada" in
+    ambas) export TESTE_REDACAO_CONFIG="collector-teste-redacao.yaml" ;;
+    sdk)   export TESTE_REDACAO_CONFIG="collector-teste-redacao-sdk.yaml" ;;
+    *) echo "--camada deve ser sdk (ou omitida para as duas camadas)" >&2; exit 2 ;;
+esac
 
 # PAN público de teste e caso negativo: únicos números de cartão permitidos no repo (ver CLAUDE.md).
 readonly PAN_TESTE="4111111111111111"
@@ -44,6 +58,7 @@ trap restaurar EXIT
 export COMPOSE_FILE="$ARQUIVOS_LAB:compose.teste-redacao.yml"
 inicio="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+echo "==> Camada testada: $camada (config extra do Collector: $TESTE_REDACAO_CONFIG)"
 echo "==> Subindo api (LAB_DEBUG_PAN=true) e otel-collector (exporter file)"
 docker compose up -d --build --no-deps --force-recreate --wait api otel-collector >/dev/null
 

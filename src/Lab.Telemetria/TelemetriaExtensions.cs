@@ -1,7 +1,10 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Console;
 using OpenTelemetry;
+using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
 
@@ -24,10 +27,17 @@ public static class TelemetriaExtensions
         Action<TracerProviderBuilder>? tracing = null,
         Action<MeterProviderBuilder>? metricas = null)
     {
+        // Camada 1 da redação de PAN no console: o logger de console não passa pelo OpenTelemetry.
+        builder.Logging.AddConsoleFormatter<FormatadorConsoleRedigido, ConsoleFormatterOptions>();
+        builder.Services.Configure<ConsoleLoggerOptions>(o => o.FormatterName = FormatadorConsoleRedigido.Nome);
+
         var otel = builder.Services.AddOpenTelemetry()
             .WithTracing(t =>
             {
-                t.AddSource(Telemetria.NomeFonte)
+                // Camada 1 da redação de PAN nos spans. Registrado antes do exporter (UseOtlpExporter, abaixo):
+                // os processors rodam na ordem de registro, então o span já sai mascarado.
+                t.AddProcessor(new RedacaoSpanProcessor())
+                 .AddSource(Telemetria.NomeFonte)
                  .AddHttpClientInstrumentation();
                 tracing?.Invoke(t);
             })
@@ -43,7 +53,8 @@ public static class TelemetriaExtensions
                          : null);
                 metricas?.Invoke(m);
             })
-            .WithLogging(configureBuilder: null, configureOptions: o =>
+            // Camada 1 da redação de PAN nos logs (mesma regra de ordem dos spans).
+            .WithLogging(configureBuilder: l => l.AddProcessor(new RedacaoLogProcessor()), configureOptions: o =>
             {
                 // Mantém o texto final e as propriedades do message template (AutorizacaoId, TerminalId...).
                 o.IncludeFormattedMessage = true;

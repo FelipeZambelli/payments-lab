@@ -4,15 +4,17 @@
 #
 #   - api: LAB_DEBUG_PAN=true (mapeia POST /debug/pan e /debug/pan/nao-tratada).
 #   - otel-collector: config extra com o exporter "file", gravando em SAIDA_TESTE_REDACAO, um diretório
-#     temporário fora do repo criado e apagado pelo script.
+#     temporário fora do repo criado e apagado pelo script. A config extra vem de TESTE_REDACAO_CONFIG:
+#     collector-teste-redacao.yaml (padrão: pipeline completa) ou collector-teste-redacao-sdk.yaml
+#     (--camada sdk: pipeline sem a redação do Collector).
 
 services:
   otel-collector:
     command:
       - "--config=/etc/otelcol-contrib/collector-gateway.yaml"
-      - "--config=/etc/otelcol-contrib/collector-teste-redacao.yaml"
+      - "--config=/etc/otelcol-contrib/teste-redacao.yaml"
     volumes:
-      - ./observability/collector-teste-redacao.yaml:/etc/otelcol-contrib/collector-teste-redacao.yaml:ro
+      - ./observability/${TESTE_REDACAO_CONFIG:-collector-teste-redacao.yaml}:/etc/otelcol-contrib/teste-redacao.yaml:ro
       - ${SAIDA_TESTE_REDACAO:?rode pelo tools/teste-redacao/teste-redacao.sh}:/saida
 
   api:

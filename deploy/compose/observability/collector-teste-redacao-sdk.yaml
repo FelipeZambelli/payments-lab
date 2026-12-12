@@ -1,0 +1,22 @@
+# Variante do collector-teste-redacao.yaml para `teste-redacao.sh --camada sdk`: mesmo exporter "file", mas
+# com as pipelines SEM nenhum processor de redação do Collector. Se o PAN não aparecer na saída, quem
+# segurou foi a camada 1 (SDK). Mantenha os processors iguais aos do collector-gateway.yaml, menos os de
+# redação.
+
+exporters:
+  file/teste-redacao:
+    path: /saida/telemetria.jsonl
+    format: json
+    flush_interval: 1s
+
+service:
+  pipelines:
+    traces:
+      processors: [memory_limiter, filter/ruido, batch]
+      exporters: [otlp_grpc/aspire, file/teste-redacao]
+    metrics:
+      processors: [memory_limiter, filter/ruido, batch]
+      exporters: [otlp_grpc/aspire, file/teste-redacao]
+    logs:
+      processors: [memory_limiter, filter/ruido, batch]
+      exporters: [otlp_grpc/aspire, file/teste-redacao]

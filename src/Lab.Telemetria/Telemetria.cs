@@ -27,12 +27,25 @@ public static class Telemetria
     public static readonly double[] BucketsSegundos =
         [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300];
 
-    /// <summary>Registra a exceção no span (evento "exception") e marca o status como Error.</summary>
+    /// <summary>
+    /// Registra a exceção no span (evento "exception") e marca o status como Error, com PAN mascarado
+    /// (camada 1 da redação).
+    ///
+    /// Não usa Activity.AddException: no .NET 10 as tags do evento ficam numa lista interna que nenhum processor
+    /// consegue reescrever depois. Monta o mesmo evento, com as chaves das semantic conventions, já mascarado.
+    /// Exceções registradas por instrumentações de terceiros não passam por aqui: ficam com a camada 2 (Collector).
+    /// </summary>
     public static void RegistrarFalha(this Activity? span, Exception ex)
     {
         if (span is null)
             return;
-        span.AddException(ex);
-        span.SetStatus(ActivityStatusCode.Error, ex.Message);
+        var mensagem = RedacaoPan.Mascarar(ex.Message);
+        span.AddEvent(new ActivityEvent("exception", tags: new ActivityTagsCollection
+        {
+            ["exception.type"] = ex.GetType().FullName,
+            ["exception.message"] = mensagem,
+            ["exception.stacktrace"] = RedacaoPan.Mascarar(ex.ToString()),
+        }));
+        span.SetStatus(ActivityStatusCode.Error, mensagem);
     }
 }
