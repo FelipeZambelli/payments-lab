@@ -562,6 +562,36 @@ curl -s localhost:8888/metrics | grep -E '^otelcol_(receiver|exporter|processor_
 | `otelcol_process_runtime_heap_alloc_bytes` | heap do Go, a memória que o `memory_limiter` controla (80% do limite) |
 | `otelcol_process_memory_rss` | RSS do processo. **Cuidado:** fica em cerca de 230 MB parado, enquanto o heap fica em cerca de 44 MB e o `docker stats` em cerca de 63 MiB. Provavelmente conta as páginas do binário contrib (imagem de cerca de 490 MB) mapeadas em memória. Para saber se o container está perto do limite, use o heap e o `docker stats` |
 
+### Teste de queda: o que acontece quando o gateway cai
+
+Roteiro: LoadGen a 10 req/s, `docker compose stop otel-collector` por 2 minutos e `start` de novo. A saída do
+gateway foi gravada (exporter `file`) para contar, por timestamp, o que chegou da janela da queda. Medido em
+2026-12-12.
+
+| O que | Resultado |
+|---|---|
+| **Apps** | **Não sentiram nada.** `/health/ready` deu 200 nas 26 checagens da janela. O LoadGen não teve erro e manteve a latência de antes (p50 de cerca de 16 ms). As 1210 autorizações criadas na janela foram todas finalizadas pelo Worker (0 pendentes) |
+| **Traces** | **Perdidos, 100% da janela.** Nenhum span com início entre a parada e o religamento chegou depois. Eram cerca de 1210 `POST /autorizacoes/`, cerca de 12 mil spans da API e cerca de 2,4 mil do Worker. O primeiro span recebido começou 1 s antes do religamento |
+| **Logs** | **Perdidos, 100% da janela** (cerca de 3,6 mil registros) |
+| **Métricas** | **Os totais se recuperam.** O primeiro export depois do religamento (7 s depois) trouxe `paymentslab.autorizacoes.recebidas` = 2185; o banco tinha 2184 até aquele segundo. Perde-se só a resolução: não há pontos para os 2 minutos da queda |
+| **Logs das apps** | **Silêncio total.** Nenhuma linha no console da API nem do Worker sobre falha de export |
+
+O que isso ensina:
+- **O SDK não segura quase nada.** O `BatchExportProcessor` tem fila de 2048 itens, mas continua tentando
+  exportar a cada ciclo, e cada lote que falha é descartado. Num fluxo de cerca de 100 spans/s, 2 minutos fora
+  zeram a janela. O "buffer" do SDK protege contra soluços de segundos, não contra uma queda.
+- **Métricas cumulativas são resilientes; traces e logs não.** O contador é um total desde o início do processo,
+  então o próximo export corrige tudo. Span e log são eventos: o que não saiu, não sai mais.
+- **A queda do gateway é invisível nas apps.** O exporter OTLP do .NET reporta erros por EventSource, não por
+  `ILogger`. Quem denuncia a queda é a **ausência de dados** (`otelcol_receiver_accepted_*` parado) ou o próprio
+  Collector fora do ar. Os contadores `otelcol_*` zeram quando ele reinicia.
+- **Se a perda não fosse aceitável,** o caminho seria mais de uma réplica do gateway, ou um agent local com fila
+  persistente. Os dois estão fora do escopo do Lab.
+
+Medição contaminada depois da janela: o Mac, na bateria, entrou em suspensão por inatividade cerca de 40 s depois
+do religamento, e o LoadGen e as VMs pararam junto. A janela da queda e o primeiro minuto depois dela estão
+limpos. Para repetir, mantenha o Mac acordado (`caffeinate -i`).
+
 ## Problemas comuns
 
 | Sintoma | Causa provável |
