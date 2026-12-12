@@ -1,12 +1,12 @@
-# ADR-0002 — Escolher o backend de observabilidade (ControlPay atual e arquitetura-alvo)
+# ADR-0002 — Escolher o backend de observabilidade (sistema legado e arquitetura-alvo)
 
 | Campo | Valor |
 |---|---|
 | **Status** | 🟡 **Proposto** (decisão no checkpoint do Tópico 1, com dados) |
 | **Data** | 2026-11-13 |
-| **Escopo** | ControlPay atual (Azure) + arquitetura-alvo (AWS/EKS). No Lab o backend é LGTM self-hosted por definição (objetivo de aprendizado), então o Lab **não** é objeto deste ADR, mas gera evidência para ele |
-| **Decisor(es)** | Felipe (EM) |
-| **Consultados** | Allan (levantamento atual), tech leads, segurança/PCI, produto (métricas de negócio) |
+| **Escopo** | Sistema legado (Azure) + arquitetura-alvo (AWS/EKS). No Lab o backend é LGTM self-hosted por definição (objetivo de aprendizado), então o Lab **não** é objeto deste ADR, mas gera evidência para ele |
+| **Decisor(es)** | EM (engineering manager) |
+| **Consultados** | Analista responsável pelo levantamento atual, tech leads, segurança/PCI, produto (métricas de negócio) |
 | **Informados** | Todos os times; coordenador (processo de incidentes/on-call) |
 | **Tipo de porta** | 🔁 **Mão dupla para o backend, se a instrumentação for OpenTelemetry.** 🚪 A porta de mão única é o **padrão de instrumentação**, que terá ADR próprio no Tópico 1 |
 | **Revisar em** | Checkpoint do Tópico 1 |
@@ -15,10 +15,10 @@
 
 ## 1. Contexto e problema
 
-- O ControlPay (.NET Framework 4.6.2, App Service Windows com 7 instâncias, Azure SQL, Service Bus com fila por terminal) usa **Application Insights** hoje. A visibilidade é limitada.
+- O sistema legado (.NET Framework 4.6.2, App Service Windows com várias instâncias, Azure SQL, Service Bus com fila por terminal) usa **Application Insights** hoje. A visibilidade é limitada.
 - **Incidentes recentes mostram as lacunas:**
   - memory spikes sem diagnóstico fácil;
-  - dependência SQL lenta (spike de ~38 s em `GetProprietarioTarifas`);
+  - dependência SQL lenta (spike de ~38 s numa consulta de tarifas);
   - investigação via FREB;
   - pipeline de logs para Kibana quebrado no passado (atraso p50 de ~6,75 min);
   - NHibernate sem spans.
@@ -42,7 +42,7 @@
 | C1 | Custo total (ingestão + retenção + infra/operação) | 3 | Telemetria cresce rápido; custo de ingestão é a surpresa clássica |
 | C2 | Esforço operacional e bus factor | 3 | Quem opera o stack às 3h da manhã? Concentração de conhecimento |
 | C3 | Segurança/PCI (mascaramento, acesso, residência de dados) | 3 | PAN/PII nunca podem chegar ao backend; auditoria |
-| C4 | Atrito com o legado (.NET Framework 4.6.2, App Service Windows) | 3 | O ControlPay atual precisa ganhar valor **agora**, não só após a migração |
+| C4 | Atrito com o legado (.NET Framework 4.6.2, App Service Windows) | 3 | O sistema legado precisa ganhar valor **agora**, não só após a migração |
 | C5 | Portabilidade do backend (sobreviver à migração para AWS) | 2 | Evitar refazer dashboards, alertas e consultas no cutover |
 | C6 | Capacidades (SLO, alerting, correlação logs↔traces↔métricas, profiling) | 2 | É isso que reduz MTTD/MTTR |
 | C7 | Escala de cardinalidade (fila por terminal, PdCs) | 2 | Labels por terminal podem explodir séries e custo |
@@ -80,7 +80,7 @@
 - ❌ Proprietário da Azure: **portabilidade fraca (C5)**. Na AWS, ou a telemetria cruza nuvens ou dashboards, alertas e consultas (KQL) são refeitos. Custo por GB ingerido (C1) pode crescer muito com traces completos.
 - ⚠️ **A verificar:**
   - **Histogramas:** o Azure Monitor "achata" histogramas OTel em agregações simples (suporte a percentis anunciado como em andamento), e isso afeta SLO de latência (C6).
-  - Custo atual de ingestão, a ser levantado pelo Allan.
+  - Custo atual de ingestão, a ser levantado pelo analista.
   - Retenção e controle de acesso.
 - 🎓 **Valor de estudo:** é o contraponto clássico "conveniência e integração vs. lock-in". Útil para o time praticar a leitura de trade-offs.
 
@@ -109,7 +109,7 @@
 
 ### Matriz de decisão
 **Preenchida no checkpoint do Tópico 1**, com:
-- os dados do levantamento do Allan;
+- os dados do levantamento da telemetria atual;
 - custo medido/projetado no Lab;
 - a experiência real de operar o LGTM no Lab, que serve de proxy de C2 para as opções B e E.
 
@@ -129,18 +129,18 @@
 
 | Dado | Fonte | Dono | Prazo |
 |---|---|---|---|
-| Ingestão atual do App Insights (GB/dia) e custo mensal | Azure Cost Management / App Insights | **Allan** | 04/12/2026 |
-| Top fontes de volume (requests, dependências, traces, exceções) | App Insights | **Allan** | 04/12/2026 |
-| Retenção configurada e retenção exigida (auditoria/PCI) | App Insights + segurança | **Allan** + segurança | 04/12/2026 |
-| Alertas existentes e quantos são ruído | App Insights / Azure Monitor | **Allan** | 04/12/2026 |
-| Nº de terminais/filas ativos e crescimento (cardinalidade) | Service Bus | **Allan** | 04/12/2026 |
-| Lacunas conhecidas (NHibernate sem spans, FREB, memory spikes, SQL lento) | Time | **Allan** | 04/12/2026 |
-| Suporte do Azure Monitor a histogramas/percentis via OTel | Docs + teste no Lab | Felipe | Tópico 1 |
-| Região/residência de dados e postura PCI do Grafana Cloud | Grafana Labs | Felipe | Tópico 1 |
-| Custo de operar LGTM (infra + horas) | Lab | Felipe | Tópico 1 |
-| Preço do Prometheus gerenciado (Azure e AWS) com a cardinalidade real | Calculadoras de preço + dados do Allan | Felipe | Tópico 1 |
-| Hospedagem de Loki/Tempo na Azure antes do EKS (opção E) | Lab | Felipe | Tópico 1 |
-| Quem seria o time de plataforma (Team Topologies) | Felipe + tech leads | Felipe | Tópico 1 / 3b |
+| Ingestão atual do App Insights (GB/dia) e custo mensal | Azure Cost Management / App Insights | **Analista** | 04/12/2026 |
+| Top fontes de volume (requests, dependências, traces, exceções) | App Insights | **Analista** | 04/12/2026 |
+| Retenção configurada e retenção exigida (auditoria/PCI) | App Insights + segurança | **Analista** + segurança | 04/12/2026 |
+| Alertas existentes e quantos são ruído | App Insights / Azure Monitor | **Analista** | 04/12/2026 |
+| Nº de terminais/filas ativos e crescimento (cardinalidade) | Service Bus | **Analista** | 04/12/2026 |
+| Lacunas conhecidas (NHibernate sem spans, FREB, memory spikes, SQL lento) | Time | **Analista** | 04/12/2026 |
+| Suporte do Azure Monitor a histogramas/percentis via OTel | Docs + teste no Lab | EM | Tópico 1 |
+| Região/residência de dados e postura PCI do Grafana Cloud | Grafana Labs | EM | Tópico 1 |
+| Custo de operar LGTM (infra + horas) | Lab | EM | Tópico 1 |
+| Preço do Prometheus gerenciado (Azure e AWS) com a cardinalidade real | Calculadoras de preço + dados do levantamento | EM | Tópico 1 |
+| Hospedagem de Loki/Tempo na Azure antes do EKS (opção E) | Lab | EM | Tópico 1 |
+| Quem seria o time de plataforma (Team Topologies) | EM + tech leads | EM | Tópico 1 / 3b |
 
 ## 6. Decisão
 *A preencher no checkpoint do Tópico 1.*
@@ -161,7 +161,7 @@
 - Cardinalidade (nº de terminais) crescendo acima da faixa projetada.
 
 ## 9. Execução
-- Pacote de delegação **"Levantamento da telemetria atual do ControlPay"** → Allan (autonomia nível 1, retorno em 04/12/2026).
+- Pacote de delegação **"Levantamento da telemetria atual do sistema legado"** → analista (autonomia nível 1, retorno em 04/12/2026).
 - Lab do Tópico 1:
   - stack LGTM self-hosted (base de comparação para B e E);
   - teste do exporter Azure Monitor (histogramas, correlação), para A e D;
@@ -178,5 +178,6 @@
 ### Histórico
 | Data | Mudança | Autor |
 |---|---|---|
-| 2026-11-13 | Criado (Proposto) com critérios e pesos aprovados pelo Felipe | Claude + Felipe |
-| 2026-11-13 | Adicionado o modelo de três camadas (agnosticidade obrigatória em instrumentação e coleta, negociável no backend). Nova **opção E** (Prometheus/Grafana gerenciados pela nuvem + Loki e Tempo). Opção A mantida para estudo do time | Felipe |
+| 2026-11-13 | Criado (Proposto) com critérios e pesos aprovados pelo EM | Claude + EM |
+| 2026-11-13 | Adicionado o modelo de três camadas (agnosticidade obrigatória em instrumentação e coleta, negociável no backend). Nova **opção E** (Prometheus/Grafana gerenciados pela nuvem + Loki e Tempo). Opção A mantida para estudo do time | EM |
+| 2026-12-12 | Anonimizado para o repositório público: sistema e pessoas trocados por papéis; removidos nome de procedure e número de instâncias | Claude + EM |
