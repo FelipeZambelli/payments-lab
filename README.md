@@ -456,6 +456,112 @@ No trace, o último `publish terminais` não tem `process` filho. Um publish sem
 **indistinguível de uma mensagem perdida** olhando só o trace. A detecção disso fica para as métricas do
 broker (mensagens publicadas sem rota, Semana 6).
 
+## Collector gateway (Tópico 1, Semana 3)
+
+Um **OpenTelemetry Collector contrib** (`otel/opentelemetry-collector-contrib:0.166.0`, multi-arch) fica entre
+as apps e o backend como **gateway único**. As apps mandam OTLP para ele, e ele filtra, mascara e repassa ao
+Aspire. O backend pode ser trocado sem mexer nas apps: é só configuração do gateway. Ficam fora do Lab o agent
+por nó e o tail sampling.
+
+```bash
+cd deploy/compose
+export COMPOSE_FILE=docker-compose.yml:compose.aspire.yml:compose.collector.yml
+docker compose up -d --build
+```
+
+- **Ordem dos arquivos:** o `compose.collector.yml` vem **depois** do `compose.aspire.yml`, porque troca o
+  `OTEL_EXPORTER_OTLP_ENDPOINT` das apps para `http://otel-collector:4317`.
+- **`COMPOSE_FILE`:** com ele exportado, `logs`, `stop`, `start` e `ps` enxergam o `otel-collector`. Sem ele,
+  qualquer comando dá `no such service: otel-collector`.
+- **Sem o terceiro arquivo,** as apps voltam a exportar direto para o Aspire.
+- **Portas:**
+  - o OTLP (4317/4318) não é publicado no host, só a rede do Compose alcança;
+  - as métricas internas ficam só em `127.0.0.1:8888`.
+- **As apps não dependem do gateway** (sem `depends_on`): se ele cair, elas continuam atendendo.
+
+Config: `deploy/compose/observability/collector-gateway.yaml`.
+
+### Pipeline
+
+```
+traces, logs:  memory_limiter → filter/ruido → transform/pan → redaction → batch → otlp_grpc/aspire
+métricas:      memory_limiter → filter/ruido →                 redaction → batch → otlp_grpc/aspire
+```
+
+| Processor | Papel | Por que nessa posição |
+|---|---|---|
+| `memory_limiter` | recusa dados (o SDK recebe erro e tenta de novo) antes de o container estourar o `mem_limit` (256 MB) | primeiro: protege tudo o que vem depois |
+| `filter/ruido` | descarta as métricas com `http.route` `/health*` e, por defesa, spans de `/health` | antes da redação: não gasta regex/Luhn com o que vai para o lixo |
+| `transform/pan` | camada 2 da redação: mascara PAN válido (Luhn) em campos de texto livre | antes da allowlist: só sobra mascarar o que vai ficar |
+| `redaction` | allowlist de chaves de atributo: o que não estiver na lista é removido | depois do transform, antes do batch |
+| `batch` | agrupa antes de exportar | último: menos chamadas ao backend |
+
+**O ruído foi medido antes de filtrar** (2 min com o Lab parado). Não chegou nenhum trace e nenhum log, porque o
+SDK já não cria spans de `/health`. O ruído real eram duas séries de métrica com `http.route=/health/ready`.
+
+### Redação de PAN em duas camadas
+
+Nenhum PAN pode sair do Lab. Há duas camadas independentes, e cada uma é provada sozinha pelo teste abaixo:
+
+| | Camada 1: SDK (`src/Lab.Telemetria`) | Camada 2: Collector |
+|---|---|---|
+| Onde | dentro da API e do Worker, antes do exporter | no gateway, antes do backend |
+| Detecção | 13 a 19 dígitos, com espaço ou hífen opcional, + Luhn | 13 a 19 dígitos contíguos + `IsValidLuhn` (OTTL) |
+| Máscara | 6 + 4, preservando o comprimento (`411111******1111`) | 6 + `******` + 4 |
+| Cobre | tags e status de span; evento `exception` (via `RegistrarFalha`); atributos, mensagem, corpo e exceção de log; **console** (stdout/stderr) | campos de texto livre de span, evento e log; **allowlist** de chaves em todos os sinais |
+| Não cobre | escopos de log; eventos `exception` de instrumentações de terceiros | dígitos com separador; 3+ sequências no mesmo campo (só a primeira e a última são avaliadas); stdout |
+
+- **O número que não passa no Luhn sai intacto** nas duas camadas. Mascarar qualquer sequência de dígitos
+  destruiria ids, NSU e timestamps. Por isso o `redaction` não usa `blocked_values`.
+- **No .NET 10, as tags de um evento de span são imutáveis** depois de criado. Nenhum processor consegue
+  mascará-las. Por isso o `RegistrarFalha` monta o evento `exception` já mascarado, em vez de usar `AddException`.
+- **A allowlist veio do inventário real**: `teste-redacao.sh` com `INVENTARIO=arquivo`, que grava só os nomes
+  das chaves, com o LoadGen rodando. Chave nova legítima precisa entrar na lista. Com `summary: debug`, o item
+  mostra `redaction.redacted.keys`/`redaction.redacted.count`.
+- **Métricas não passam pelo `transform/pan`**: seus atributos vêm de conjuntos fechados (rota, status, bandeira).
+
+### Teste de redação (`tools/teste-redacao/teste-redacao.sh`)
+
+Usa o PAN público de teste, a única exceção à regra de nunca gerar números de cartão (ver `CLAUDE.md`), num
+endpoint que só existe com `LAB_DEBUG_PAN=true`. A flag é ligada só pelo `compose.teste-redacao.yml`.
+
+```bash
+tools/teste-redacao/teste-redacao.sh                     # as duas camadas
+tools/teste-redacao/teste-redacao.sh --camada sdk        # só a camada 1 (Collector sem redação)
+tools/teste-redacao/teste-redacao.sh --camada collector  # só a camada 2 (OTLP cru via curl, sem SDK)
+```
+
+- **O que procura:** o PAN na saída do gateway (exporter `file`, depois de todos os processors) e no
+  stdout/stderr de `api`, `worker` e `otel-collector`.
+- **Quando falha (exit 1):**
+  - o PAN aparece em qualquer lugar;
+  - o número não-Luhn foi mascarado;
+  - a máscara não aparece, porque descartar o sinal não conta como mascarar.
+- **No fim, sempre:**
+  - recria `api` e `otel-collector` sem o override, o que desliga a flag e descarta os logs do container;
+  - apaga o diretório temporário da saída, que fica fora do repo.
+
+### Métricas internas do Collector
+
+Em `http://localhost:8888/metrics`, formato Prometheus. Nesta versão os nomes saem **sem** o sufixo `_total`, e
+alguns contadores só aparecem depois do primeiro evento (ex.: `send_failed` só depois de uma falha).
+
+```bash
+curl -s localhost:8888/metrics | grep -E '^otelcol_(receiver|exporter|processor_filter)'
+```
+
+| Métrica | O que denuncia |
+|---|---|
+| `otelcol_receiver_accepted_{spans,log_records,metric_points}` | volume que chega das apps. Parado com o LoadGen rodando: as apps não alcançam o gateway |
+| `otelcol_receiver_refused_*` | dado recusado na entrada, quase sempre pelo `memory_limiter`. Acima de 0: o gateway está sem memória e as apps vão perder telemetria |
+| `otelcol_processor_incoming_items` / `outgoing_items` (por `processor`) | quanto cada processor recebe e entrega; a diferença no `filter/ruido` é o que foi descartado |
+| `otelcol_processor_filter_{spans,datapoints}_filtered` | quanto o `filter/ruido` descartou. Subindo sem parar: um ruído novo (ou um filtro largo demais) |
+| `otelcol_exporter_sent_{spans,log_records,metric_points}` | o que chegou ao backend. Bem menor que o `accepted`: perda no meio do caminho |
+| `otelcol_exporter_send_failed_*` | falha ao enviar ao backend (Aspire fora, rede). Sempre olhar junto com a fila |
+| `otelcol_exporter_queue_size` / `queue_capacity` | fila de envio (capacidade 1000 por sinal). Subindo: o backend não dá conta ou caiu. Cheia: começa a perda |
+| `otelcol_process_runtime_heap_alloc_bytes` | heap do Go, a memória que o `memory_limiter` controla (80% do limite) |
+| `otelcol_process_memory_rss` | RSS do processo. **Cuidado:** fica em cerca de 230 MB parado, enquanto o heap fica em cerca de 44 MB e o `docker stats` em cerca de 63 MiB. Provavelmente conta as páginas do binário contrib (imagem de cerca de 490 MB) mapeadas em memória. Para saber se o container está perto do limite, use o heap e o `docker stats` |
+
 ## Problemas comuns
 
 | Sintoma | Causa provável |
@@ -468,8 +574,11 @@ broker (mensagens publicadas sem rota, Semana 6).
 | Trace sem spans do `terminal-worker` | API ou Worker rodando imagem antiga: `up -d --build api worker` com o override |
 | Metrics vazio no Aspire | recurso não selecionado, ou ainda não passaram os 10 s do primeiro envio (`OTEL_METRIC_EXPORT_INTERVAL`); um instrumento só aparece depois da primeira medição |
 | Chaos da API "some" após mexer no Worker | `up -d worker` também reconcilia a `api` (dependência) sem a variável; use `--no-deps` |
+| `no such service: otel-collector` | comando rodado sem o `compose.collector.yml`; exporte o `COMPOSE_FILE` (ver "Collector gateway") |
+| Atributo novo some no caminho até o Aspire | chave fora da allowlist do `redaction` (`collector-gateway.yaml`); confira `redaction.redacted.keys` no item |
 
 ## Fora do escopo (por enquanto)
 
-Testes, CI, Kubernetes e Terraform ficam para tópicos futuros da trilha. Na observabilidade,
-Collector e Prometheus/Loki/Tempo/Grafana vêm nas próximas semanas do Tópico 1 (ver SPEC-T1.md).
+Testes, CI, Kubernetes e Terraform ficam para tópicos futuros da trilha. A única exceção é o teste de
+redação de PAN, pedido explicitamente. Na observabilidade, o Elastic entra como backend do Lab nas próximas
+semanas do Tópico 1 (ver SPEC-T1.md).

@@ -15,6 +15,9 @@ services:
     # O memory_limiter calcula os percentuais sobre este limite.
     mem_limit: 256m
     # OTLP (4317/4318) não é publicado no host: só as apps, pela rede do Compose, alcançam o gateway.
+    # Só as métricas internas (Prometheus) ficam acessíveis no host, e só no localhost.
+    ports:
+      - "127.0.0.1:8888:8888"
     depends_on:
       aspire-dashboard:
         condition: service_started
