@@ -1,7 +1,9 @@
 # OpenTelemetry Collector (contrib) como gateway único do Lab (Tópico 1, Semana 3).
 # As apps mandam OTLP para cá; o gateway repassa ao backend (por enquanto, o Aspire Dashboard).
 #
-# Pipeline: memory_limiter → filter/ruido → batch. Redação de PAN e métricas internas entram nas etapas seguintes.
+# Pipeline: memory_limiter → filter/ruido → transform/pan → redaction → batch (métricas sem transform/pan).
+# Filtra antes de redigir, para não gastar regex/Luhn com o que vai ser descartado.
+# Métricas internas do Collector entram na etapa 3.6.
 
 extensions:
   # GET http://otel-collector:13133/ responde 200 quando o Collector está de pé.
@@ -40,6 +42,225 @@ processors:
       datapoint:
         - 'IsMatch(attributes["http.route"], "^/health(/|$)")'
 
+  # Camada 2 da redação de PAN (a camada 1 é o SDK; ver src/Lab.Telemetria/RedacaoPan.cs).
+  # Em cada campo de texto livre que sobrevive à allowlist abaixo, procura uma sequência de 13 a 19 dígitos
+  # contíguos e, só se ela passar no Luhn (IsValidLuhn), troca por 6 primeiros + "******" + 4 últimos.
+  # Sequências que não passam no Luhn (ids, NSU) ficam intactas.
+  #
+  # O OTTL não tem laço: cada passada avalia UMA sequência por campo. São duas passadas por campo (a primeira
+  # e a última sequência), então um PAN só escapa se houver 3+ sequências no mesmo campo e ele estiver no
+  # meio. Limitações conhecidas (a camada 1 cobre): dígitos com espaço/hífen não são reconhecidos, e o miolo
+  # vira sempre 6 asteriscos (no SDK o comprimento é preservado).
+  # Métricas ficam de fora: seus atributos vêm de conjuntos fechados (rota, status, bandeira).
+  #
+  # Por passada: limpa o cache, extrai antes/pan/ini/fim/depois com regex (RE2 não tem lookaround, então a
+  # fronteira é "\D ou borda") e remonta o campo se o pan for válido. Statements gerados por um script:
+  # mantenha o padrão ao incluir um campo.
+  transform/pan:
+    error_mode: ignore
+    trace_statements:
+      # contexto span
+      - statements:
+          # span.attributes["error.type"]
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.attributes["error.type"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.attributes["error.type"])'
+          - 'set(span.attributes["error.type"], Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.attributes["error.type"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.attributes["error.type"])'
+          - 'set(span.attributes["error.type"], Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          # span.attributes["db.query.text"]
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.attributes["db.query.text"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.attributes["db.query.text"])'
+          - 'set(span.attributes["db.query.text"], Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.attributes["db.query.text"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.attributes["db.query.text"])'
+          - 'set(span.attributes["db.query.text"], Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          # span.attributes["url.full"]
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.attributes["url.full"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.attributes["url.full"])'
+          - 'set(span.attributes["url.full"], Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.attributes["url.full"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.attributes["url.full"])'
+          - 'set(span.attributes["url.full"], Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          # span.attributes["url.path"]
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.attributes["url.path"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.attributes["url.path"])'
+          - 'set(span.attributes["url.path"], Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.attributes["url.path"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.attributes["url.path"])'
+          - 'set(span.attributes["url.path"], Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          # span.status.message
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.status.message, "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.status.message)'
+          - 'set(span.status.message, Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+          - 'delete_key(span.cache, "c")'
+          - 'set(span.cache["c"], ExtractPatterns(span.status.message, "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(span.status.message)'
+          - 'set(span.status.message, Concat([span.cache["c"]["antes"], span.cache["c"]["ini"], "******", span.cache["c"]["fim"], span.cache["c"]["depois"]], "")) where span.cache["c"]["pan"] != nil and IsValidLuhn(span.cache["c"]["pan"])'
+      # contexto spanevent
+      - statements:
+          # spanevent.attributes["exception.message"]
+          - 'delete_key(spanevent.cache, "c")'
+          - 'set(spanevent.cache["c"], ExtractPatterns(spanevent.attributes["exception.message"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(spanevent.attributes["exception.message"])'
+          - 'set(spanevent.attributes["exception.message"], Concat([spanevent.cache["c"]["antes"], spanevent.cache["c"]["ini"], "******", spanevent.cache["c"]["fim"], spanevent.cache["c"]["depois"]], "")) where spanevent.cache["c"]["pan"] != nil and IsValidLuhn(spanevent.cache["c"]["pan"])'
+          - 'delete_key(spanevent.cache, "c")'
+          - 'set(spanevent.cache["c"], ExtractPatterns(spanevent.attributes["exception.message"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(spanevent.attributes["exception.message"])'
+          - 'set(spanevent.attributes["exception.message"], Concat([spanevent.cache["c"]["antes"], spanevent.cache["c"]["ini"], "******", spanevent.cache["c"]["fim"], spanevent.cache["c"]["depois"]], "")) where spanevent.cache["c"]["pan"] != nil and IsValidLuhn(spanevent.cache["c"]["pan"])'
+          # spanevent.attributes["exception.stacktrace"]
+          - 'delete_key(spanevent.cache, "c")'
+          - 'set(spanevent.cache["c"], ExtractPatterns(spanevent.attributes["exception.stacktrace"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(spanevent.attributes["exception.stacktrace"])'
+          - 'set(spanevent.attributes["exception.stacktrace"], Concat([spanevent.cache["c"]["antes"], spanevent.cache["c"]["ini"], "******", spanevent.cache["c"]["fim"], spanevent.cache["c"]["depois"]], "")) where spanevent.cache["c"]["pan"] != nil and IsValidLuhn(spanevent.cache["c"]["pan"])'
+          - 'delete_key(spanevent.cache, "c")'
+          - 'set(spanevent.cache["c"], ExtractPatterns(spanevent.attributes["exception.stacktrace"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(spanevent.attributes["exception.stacktrace"])'
+          - 'set(spanevent.attributes["exception.stacktrace"], Concat([spanevent.cache["c"]["antes"], spanevent.cache["c"]["ini"], "******", spanevent.cache["c"]["fim"], spanevent.cache["c"]["depois"]], "")) where spanevent.cache["c"]["pan"] != nil and IsValidLuhn(spanevent.cache["c"]["pan"])'
+    log_statements:
+      # contexto log
+      - statements:
+          # log.body
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.body, "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.body)'
+          - 'set(log.body, Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.body, "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.body)'
+          - 'set(log.body, Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          # log.attributes["exception.message"]
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.attributes["exception.message"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.attributes["exception.message"])'
+          - 'set(log.attributes["exception.message"], Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.attributes["exception.message"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.attributes["exception.message"])'
+          - 'set(log.attributes["exception.message"], Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          # log.attributes["exception.stacktrace"]
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.attributes["exception.stacktrace"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.attributes["exception.stacktrace"])'
+          - 'set(log.attributes["exception.stacktrace"], Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.attributes["exception.stacktrace"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.attributes["exception.stacktrace"])'
+          - 'set(log.attributes["exception.stacktrace"], Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          # log.attributes["RequestPath"]
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.attributes["RequestPath"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.attributes["RequestPath"])'
+          - 'set(log.attributes["RequestPath"], Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.attributes["RequestPath"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.attributes["RequestPath"])'
+          - 'set(log.attributes["RequestPath"], Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          # log.attributes["Erro"]
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.attributes["Erro"], "(?s)^(?P<antes>(?:.*?\\D)??)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.attributes["Erro"])'
+          - 'set(log.attributes["Erro"], Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+          - 'delete_key(log.cache, "c")'
+          - 'set(log.cache["c"], ExtractPatterns(log.attributes["Erro"], "(?s)^(?P<antes>(?:.*\\D)?)(?P<pan>(?P<ini>\\d{6})\\d{3,9}(?P<fim>\\d{4}))(?P<depois>(?:\\D.*)?)$")) where IsString(log.attributes["Erro"])'
+          - 'set(log.attributes["Erro"], Concat([log.cache["c"]["antes"], log.cache["c"]["ini"], "******", log.cache["c"]["fim"], log.cache["c"]["depois"]], "")) where log.cache["c"]["pan"] != nil and IsValidLuhn(log.cache["c"]["pan"])'
+
+  # Allowlist de chaves de atributo (resource, span, evento, log, datapoint): o que não estiver aqui é
+  # removido, pareça PAN ou não. É a defesa contra a chave nova que ninguém revisou (ex.: lab.debug.texto).
+  # Lista tirada do inventário real (teste-redacao.sh com INVENTARIO=... e o LoadGen rodando, etapa 3.5)
+  # mais as propriedades dos message templates do código. Chave nova legítima: incluir aqui.
+  # Sem blocked_values: regex sem Luhn mascararia também números que não são cartão.
+  redaction:
+    allow_all_keys: false
+    # debug: adiciona redaction.redacted.keys/count ao item, para ver o que foi removido (só nomes de chave).
+    summary: debug
+    allowed_keys:
+      # resource
+      - deployment.environment.name
+      - service.name
+      - service.instance.id
+      - service.version
+      - telemetry.sdk.language
+      - telemetry.sdk.name
+      - telemetry.sdk.version
+      # spans: semantic conventions (HTTP, banco, mensageria, rede)
+      - db.namespace
+      - db.query.summary
+      - db.query.text
+      - db.system.name
+      - error.type
+      - http.request.method
+      - http.response.status_code
+      - http.route
+      - messaging.destination.name
+      - messaging.destination.template
+      - messaging.message.id
+      - messaging.operation.name
+      - messaging.operation.type
+      - messaging.rabbitmq.destination.routing_key
+      - messaging.rabbitmq.message.delivery_tag
+      - messaging.system
+      - network.protocol.version
+      - server.address
+      - server.port
+      - url.full
+      - url.path
+      - url.scheme
+      - user_agent.original
+      # spans: atributos do Lab (README, "Spans próprios")
+      - autorizacao.bandeira
+      - autorizacao.codigo_resposta
+      - autorizacao.encontrada
+      - autorizacao.id
+      - autorizacao.idempotente
+      - autorizacao.ja_finalizada
+      - autorizacao.resultado
+      - lab.desfecho
+      - lab.tempo_na_fila_ms
+      - lab.tentativa
+      - terminal.id
+      # eventos e logs: exceção
+      - exception.message
+      - exception.stacktrace
+      - exception.type
+      # logs: metadados do exporter .NET e escopos do ASP.NET Core
+      - "{OriginalFormat}"
+      - logrecord.event.id
+      - logrecord.event.name
+      - ConnectionId
+      - ParentId
+      - RequestId
+      - RequestPath
+      - SpanId
+      - TraceId
+      # logs: propriedades dos message templates (startup e caminho quente)
+      - ApiUrl
+      - AtrasoMs
+      - AutorizacaoId
+      - CodigoResposta
+      - ContentRoot
+      - Descricao
+      - EmVoo
+      - EnvName
+      - Erro
+      - Espera
+      - Host
+      - MaxTentativas
+      - Port
+      - Prefetch
+      - Primeiro
+      - Quantidade
+      - Resultado
+      - ResultadoRecebido
+      - Status
+      - StatusAtual
+      - TaxaErro
+      - Tentativa
+      - TerminalId
+      - Total
+      - Ultimo
+      - address
+      # métricas (datapoints)
+      - aspnetcore.diagnostics.exception.result
+      - aspnetcore.diagnostics.handler.type
+      - aspnetcore.memory_pool.owner
+      - aspnetcore.routing.is_fallback
+      - aspnetcore.routing.match_status
+      - cpu.mode
+      - dns.question.name
+      - gc.heap.generation
+      - http.connection.state
+      - network.peer.address
+      - network.protocol.name
+      - network.transport
+      - network.type
+
   # Último da pipeline: agrupa antes de exportar (menos chamadas ao backend).
   batch: {}
 
@@ -61,13 +282,13 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, filter/ruido, batch]
+      processors: [memory_limiter, filter/ruido, transform/pan, redaction, batch]
       exporters: [otlp_grpc/aspire]
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter, filter/ruido, batch]
+      processors: [memory_limiter, filter/ruido, redaction, batch]
       exporters: [otlp_grpc/aspire]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, filter/ruido, batch]
+      processors: [memory_limiter, filter/ruido, transform/pan, redaction, batch]
       exporters: [otlp_grpc/aspire]

@@ -13,7 +13,8 @@
 #
 # Uso (com o Lab de pé pelos três -f: docker-compose.yml, compose.aspire.yml, compose.collector.yml):
 #   tools/teste-redacao/teste-redacao.sh                  # as duas camadas (SDK + Collector)
-#   tools/teste-redacao/teste-redacao.sh --camada sdk     # só a camada 1: Collector sem processors de redação
+#   tools/teste-redacao/teste-redacao.sh --camada sdk        # só a camada 1: Collector sem processors de redação
+#   tools/teste-redacao/teste-redacao.sh --camada collector  # só a camada 2: OTLP cru no gateway, sem SDK
 
 set -euo pipefail
 
@@ -21,13 +22,13 @@ camada="ambas"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --camada) camada="${2:-}"; shift 2 ;;
-        *) echo "uso: $0 [--camada sdk]" >&2; exit 2 ;;
+        *) echo "uso: $0 [--camada sdk|collector]" >&2; exit 2 ;;
     esac
 done
 case "$camada" in
-    ambas) export TESTE_REDACAO_CONFIG="collector-teste-redacao.yaml" ;;
-    sdk)   export TESTE_REDACAO_CONFIG="collector-teste-redacao-sdk.yaml" ;;
-    *) echo "--camada deve ser sdk (ou omitida para as duas camadas)" >&2; exit 2 ;;
+    ambas|collector) export TESTE_REDACAO_CONFIG="collector-teste-redacao.yaml" ;;
+    sdk)             export TESTE_REDACAO_CONFIG="collector-teste-redacao-sdk.yaml" ;;
+    *) echo "--camada deve ser sdk ou collector (ou omitida para as duas camadas)" >&2; exit 2 ;;
 esac
 
 # PAN público de teste e caso negativo: únicos números de cartão permitidos no repo (ver CLAUDE.md).
@@ -62,14 +63,43 @@ echo "==> Camada testada: $camada (config extra do Collector: $TESTE_REDACAO_CON
 echo "==> Subindo api (LAB_DEBUG_PAN=true) e otel-collector (exporter file)"
 docker compose up -d --build --no-deps --force-recreate --wait api otel-collector >/dev/null
 
-echo "==> Chamando os endpoints de debug"
-status_injetar="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API_URL/debug/pan")"
-status_nao_tratada="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API_URL/debug/pan/nao-tratada")"
-echo "    POST /debug/pan             -> $status_injetar (esperado 200)"
-echo "    POST /debug/pan/nao-tratada -> $status_nao_tratada (esperado 500)"
-if [[ "$status_injetar" != "200" || "$status_nao_tratada" != "500" ]]; then
-    echo "FALHOU: endpoints de debug não responderam como esperado (LAB_DEBUG_PAN ligada?)."
-    exit 1
+if [[ "$camada" == "collector" ]]; then
+    # OTLP/HTTP JSON cru direto no gateway: nada passa pelo SDK, então só a camada 2 pode mascarar.
+    # Cobre: chave conhecida de texto livre (PAN antes e depois do não-Luhn: as duas passadas do OTTL),
+    # chave desconhecida (a allowlist tem que remover), status, evento exception, corpo e atributos de log
+    # e atributo desconhecido em métrica.
+    agora="$(date +%s)000000000"
+    otlp() { curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:4318/v1/$1" -H 'Content-Type: application/json' -d "$2"; }
+    attr() { printf '{"key":"%s","value":{"stringValue":"%s"}}' "$1" "$2"; }
+    recurso="{\"attributes\":[$(attr service.name teste-redacao)]}"
+
+    status_traces="$(otlp traces "{\"resourceSpans\":[{\"resource\":$recurso,\"scopeSpans\":[{\"spans\":[{
+        \"traceId\":\"0af7651916cd43dd8448eb211c80319c\",\"spanId\":\"b7ad6b7169203331\",\"name\":\"teste.redacao\",\"kind\":1,
+        \"startTimeUnixNano\":\"$agora\",\"endTimeUnixNano\":\"$agora\",
+        \"attributes\":[$(attr error.type "cartao $PAN_TESTE ref $NAO_LUHN"),$(attr url.path "/x/$NAO_LUHN/$PAN_TESTE"),$(attr lab.debug.texto "$PAN_TESTE")],
+        \"status\":{\"code\":2,\"message\":\"falha com $PAN_TESTE\"},
+        \"events\":[{\"timeUnixNano\":\"$agora\",\"name\":\"exception\",\"attributes\":[$(attr exception.message "ref $NAO_LUHN cartao $PAN_TESTE"),$(attr exception.stacktrace "Erro: cartao $PAN_TESTE\\n   em X.Y()")]}]}]}]}]}")"
+    status_logs="$(otlp logs "{\"resourceLogs\":[{\"resource\":$recurso,\"scopeLogs\":[{\"logRecords\":[{
+        \"timeUnixNano\":\"$agora\",\"severityNumber\":13,\"body\":{\"stringValue\":\"ref $NAO_LUHN cartao $PAN_TESTE\"},
+        \"attributes\":[$(attr exception.message "cartao $PAN_TESTE"),$(attr Erro "ref $NAO_LUHN"),$(attr Cartao "$PAN_TESTE")]}]}]}]}")"
+    status_metricas="$(otlp metrics "{\"resourceMetrics\":[{\"resource\":$recurso,\"scopeMetrics\":[{\"metrics\":[{
+        \"name\":\"teste.redacao\",\"gauge\":{\"dataPoints\":[{\"timeUnixNano\":\"$agora\",\"asInt\":\"1\",
+        \"attributes\":[$(attr lab.debug.cartao "$PAN_TESTE")]}]}}]}]}]}")"
+    echo "==> OTLP cru no gateway (sem SDK): traces=$status_traces logs=$status_logs metrics=$status_metricas (esperado 200)"
+    if [[ "$status_traces" != "200" || "$status_logs" != "200" || "$status_metricas" != "200" ]]; then
+        echo "FALHOU: o gateway não aceitou o OTLP de teste."
+        exit 1
+    fi
+else
+    echo "==> Chamando os endpoints de debug"
+    status_injetar="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API_URL/debug/pan")"
+    status_nao_tratada="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API_URL/debug/pan/nao-tratada")"
+    echo "    POST /debug/pan             -> $status_injetar (esperado 200)"
+    echo "    POST /debug/pan/nao-tratada -> $status_nao_tratada (esperado 500)"
+    if [[ "$status_injetar" != "200" || "$status_nao_tratada" != "500" ]]; then
+        echo "FALHOU: endpoints de debug não responderam como esperado (LAB_DEBUG_PAN ligada?)."
+        exit 1
+    fi
 fi
 
 echo "==> Esperando ${ESPERA_FLUSH_S}s pelo export (SDK -> Collector -> arquivo)"

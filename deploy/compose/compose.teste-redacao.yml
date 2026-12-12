@@ -16,6 +16,9 @@ services:
     volumes:
       - ./observability/${TESTE_REDACAO_CONFIG:-collector-teste-redacao.yaml}:/etc/otelcol-contrib/teste-redacao.yaml:ro
       - ${SAIDA_TESTE_REDACAO:?rode pelo tools/teste-redacao/teste-redacao.sh}:/saida
+    # OTLP/HTTP no host só durante o teste (--camada collector manda OTLP cru com curl, sem passar pelo SDK).
+    ports:
+      - "127.0.0.1:4318:4318"
 
   api:
     environment:
