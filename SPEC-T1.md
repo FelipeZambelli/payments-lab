@@ -12,7 +12,14 @@
   subir sem ela:
   - Semana 3 (escopo reduzido): OpenTelemetry Collector contrib como gateway único. Agent por nó e tail
     sampling ficam fora do Lab.
-  - Elastic como backend do Lab: Collector gateway → EDOT Collector gateway → Elasticsearch + Kibana.
+  - Semana 4: Elastic como backend do Lab.
+    - Ambiente de referência: Elastic self-managed 8.10, licença Basic. O Lab o espelha localmente
+      (Elasticsearch, Kibana e APM Server na última patch da 8.10, imagens arm64), no override
+      compose.elastic-local.yml: Collector gateway → APM Server por OTLP protobuf, só para esse destino.
+    - Comparação: trial do Elastic Cloud Hosted 9.5, via endpoint OTLP gerenciado (Managed OTLP), no override
+      compose.elastic.yml, com fan-out para o Aspire.
+    - Um cenário por vez (troca de override). Sem nenhum dos dois, o Lab funciona só com o Aspire.
+    - Fallback documentado, sem implementar: EDOT Collector gateway.
   - Pyroscope (Semana 5).
   - Semana 6: SLOs no Elastic; ferramenta definida no plano da semana.
 - Fora do escopo liberado: Prometheus, Loki, Tempo e Grafana.
@@ -26,6 +33,9 @@
   gitleaks só por caminho desses arquivos, nunca por regex global.
 - Logs com message templates (sem interpolação de string) e sem logar objetos de request inteiros.
 - Tudo deve rodar no MacBook M1 (ARM64); imagens amd64 só onde não houver alternativa, com platform explícito.
+- Segredos do Elastic só no .env local: endpoints e API keys do trial; senhas, secret token do APM Server e chave
+  de criptografia do Kibana do 8.10 local. Nunca versionados nem impressos em log, README, saída de script ou
+  mensagem de commit. Nada de `docker compose config` em roteiros (imprime variáveis).
 
 ## Aceite (Semana 1)
 - Um POST /autorizacoes gera um único trace com spans de HTTP, SQL, publish, process e confirmação,
@@ -33,11 +43,15 @@
 
 ## Estrutura (criar cada pasta só na semana em que for usada)
 deploy/compose/observability/
-├── collector-gateway.yaml      # Semana 3 (gateway único; sem agent)
-├── edot-gateway.yaml           # Semana 4 (EDOT Collector gateway)
-├── elastic/                    # Semana 4 (Elasticsearch + Kibana)
-└── pyroscope/                  # Semana 5
+├── collector-gateway.yaml        # Semana 3 (gateway único; sem agent)
+├── collector-elastic.yaml        # Semana 4 (comparação: pipelines e exporter para o Managed OTLP do trial 9.5)
+├── collector-elastic-local.yaml  # Semana 4 (referência: exporter para o APM Server 8.10 local)
+├── elastic-local/                # Semana 4 (configs de Elasticsearch, Kibana e APM Server 8.10 e setup)
+└── pyroscope/                    # Semana 5
+deploy/compose/
+├── compose.elastic.yml           # Semana 4 (override do trial 9.5)
+└── compose.elastic-local.yml     # Semana 4 (override do 8.10 local)
 docs/
-├── adr/                        # mini-ADRs do Lab (ex.: Collector vs. Alloy, Semana 4)
+├── adr/                        # mini-ADRs do Lab (ex.: APM Server 8.10 vs. Managed OTLP 9.5, Semana 4)
 ├── runbooks/                   # Semanas 5 e 7
 └── postmortems/                # Semana 7
